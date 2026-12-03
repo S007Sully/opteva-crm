@@ -4,6 +4,8 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { ghlStatus } from "@/lib/ghl";
 import { ReplyForm } from "@/components/ReplyForm";
 
+export const maxDuration = 60;
+
 type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null };
 
 export default async function Inbox({ searchParams }: { searchParams: Promise<{ c?: string }> }) {

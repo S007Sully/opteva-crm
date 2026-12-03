@@ -157,6 +157,10 @@ tbody tr:hover { background: #fafcfd; }
 .reply { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .msg { white-space: pre-wrap; }
 
+.card.ai { border: 1px solid rgba(48, 198, 204, 0.45); }
+.chat .messages { max-height: 58vh; overflow-y: auto; padding-right: 4px; }
+.chat .msg { max-width: 86%; }
+
 /* Banner */
 .banner { border-radius: var(--r-md); padding: 14px 18px; background: linear-gradient(90deg, var(--navy), var(--teal)); color: #fff; display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
 

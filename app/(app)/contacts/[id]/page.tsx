@@ -5,6 +5,9 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { addNote, createDeal, createTask, setContactStatus } from "@/lib/actions";
 import { kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
+import { AiBrief } from "@/components/AiBrief";
+
+export const maxDuration = 60;
 
 export default async function ContactPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -62,6 +65,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
         </div>
 
         <div className="grid" style={{ alignContent: "start" }}>
+          <AiBrief contactId={id} />
           <div className="card">
             <h2>Deals</h2>
             <div className="list">
