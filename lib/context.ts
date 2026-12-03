@@ -22,7 +22,9 @@ export const getContext = cache(async (): Promise<Ctx> => {
 
   const store = await cookies();
   const wanted = store.get("crm_loc")?.value;
-  const current = locations.find((l) => l.id === wanted) ?? locations[0] ?? null;
+  // Until the user picks a business, open on CRM_DEFAULT_LOCATION_ID if they can see it.
+  const preferred = process.env.CRM_DEFAULT_LOCATION_ID;
+  const current = locations.find((l) => l.id === wanted) ?? locations.find((l) => l.id === preferred) ?? locations[0] ?? null;
 
   const isClient = !!current && !!rows.find((l) => l.id === current.id)?.is_client;
   return { userId: user.id, email: user.email ?? "", locations, current, isClient, canWrite: !!current && !isClient };
