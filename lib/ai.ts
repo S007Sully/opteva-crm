@@ -2,6 +2,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
+import { addNote, createDeal, createTask, insertContact, moveDeal, sendMessage, setContactStatus, toggleTask } from "./actions";
 import { fullName, getContext } from "./context";
 import { supabaseServer } from "./supabase/server";
 
@@ -9,7 +10,8 @@ import { supabaseServer } from "./supabase/server";
  * The AI layer. Three single-call features on Claude, no agent loop:
  *   aiBrief  - summary, score and next step for one contact
  *   aiDraft  - a reply drafted from the thread, for a person to review and send
- *   aiAsk    - questions answered from a snapshot of this business's CRM data
+ *   aiAsk    - questions answered from a snapshot of this business's CRM data, plus
+ *              proposed actions that only run once a person confirms them
  * All data is read with the signed-in user's own permissions.
  */
 const MODEL = "claude-opus-5-5";
@@ -121,9 +123,44 @@ export async function aiDraft(contactId: string, channel: "sms" | "email", steer
 }
 
 export type ChatTurn = { role: "user" | "assistant"; content: string };
-export type AskResult = { answer: string } | AiError;
 
-/** Answer a question from a snapshot of this business's CRM. Read-only: it cannot change anything. */
+/**
+ * Actions the assistant may PROPOSE. It never runs them itself: each comes back to the
+ * browser as a card, and only runs when the person confirms it (runAssistantAction).
+ */
+const id = z.string().uuid();
+const ActionInput = {
+  create_task: z.object({ title: z.string().min(1).max(200), due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(), contact_id: id.nullable() }),
+  complete_task: z.object({ task_id: id }),
+  create_contact: z.object({ first_name: z.string().min(1), last_name: z.string().nullable(), email: z.string().nullable(), phone: z.string().nullable(), company: z.string().nullable(), source: z.string().nullable() }),
+  set_contact_status: z.object({ contact_id: id, status: z.enum(["lead", "active", "customer", "lost"]) }),
+  add_note: z.object({ contact_id: id, body: z.string().min(1).max(4000) }),
+  create_deal: z.object({ title: z.string().min(1).max(200), value: z.number().min(0), stage_id: id, contact_id: id.nullable() }),
+  move_deal: z.object({ deal_id: id, stage_id: id }),
+  send_message: z.object({ contact_id: id, channel: z.enum(["sms", "email"]), subject: z.string().nullable(), body: z.string().min(1).max(5000) }),
+} as const;
+export type ActionName = keyof typeof ActionInput;
+export type ProposedAction = { key: string; tool: ActionName; input: Record<string, unknown>; title: string; detail: string };
+
+const S = { type: "string" } as const, N = { type: ["string", "null"] } as const;
+const tool = (name: ActionName, description: string, properties: Record<string, unknown>): Anthropic.Beta.BetaTool => ({
+  name, description, strict: true,
+  input_schema: { type: "object", properties, required: Object.keys(properties), additionalProperties: false },
+});
+const TOOLS: Anthropic.Beta.BetaTool[] = [
+  tool("create_task", "Propose a follow-up task. due_date is YYYY-MM-DD or null. contact_id links it to a contact, or null.", { title: S, due_date: N, contact_id: N }),
+  tool("complete_task", "Propose marking an open task as done.", { task_id: S }),
+  tool("create_contact", "Propose adding a new contact. Only for a person the user has described; never guess contact details.", { first_name: S, last_name: N, email: N, phone: N, company: N, source: N }),
+  tool("set_contact_status", "Propose changing a contact's status.", { contact_id: S, status: { type: "string", enum: ["lead", "active", "customer", "lost"] } }),
+  tool("add_note", "Propose adding a note to a contact's timeline.", { contact_id: S, body: S }),
+  tool("create_deal", "Propose a new deal in a pipeline stage. value is in whole dollars.", { title: S, value: { type: "number" }, stage_id: S, contact_id: N }),
+  tool("move_deal", "Propose moving a deal to another pipeline stage.", { deal_id: S, stage_id: S }),
+  tool("send_message", "Propose sending a text (sms) or email to a contact through GHL. The user sees the full message and must confirm before it sends. subject is required for email and null for sms.", { contact_id: S, channel: { type: "string", enum: ["sms", "email"] }, subject: N, body: S }),
+];
+
+export type AskResult = { answer: string; actions: ProposedAction[] } | AiError;
+
+/** Answer a question from a snapshot of this business's CRM, and propose actions for the person to confirm. */
 export async function aiAsk(history: ChatTurn[]): Promise<AskResult> {
   const ctx = await getContext();
   if (!ctx.current) return { error: "No active business." };
@@ -134,33 +171,111 @@ export async function aiAsk(history: ChatTurn[]): Promise<AskResult> {
   const sb = await supabaseServer();
   const [stages, deals, tasks, acts, contacts, total] = await Promise.all([
     sb.from("crm_stages").select("id, name").eq("location_id", loc).order("position"),
-    sb.from("crm_deals").select("title, value, status, stage_id, created_at, updated_at, crm_contacts(first_name, last_name, email)").eq("location_id", loc).order("updated_at", { ascending: false }).limit(300),
-    sb.from("crm_tasks").select("title, due_at, done, crm_contacts(first_name, last_name, email)").eq("location_id", loc).eq("done", false).order("due_at").limit(150),
+    sb.from("crm_deals").select("id, title, value, status, stage_id, created_at, updated_at, crm_contacts(first_name, last_name, email)").eq("location_id", loc).order("updated_at", { ascending: false }).limit(300),
+    sb.from("crm_tasks").select("id, title, due_at, done, crm_contacts(first_name, last_name, email)").eq("location_id", loc).eq("done", false).order("due_at").limit(150),
     sb.from("crm_activities").select("kind, direction, body, created_at, crm_contacts(first_name, last_name, email)").eq("location_id", loc).order("created_at", { ascending: false }).limit(80),
-    sb.from("crm_contacts").select("first_name, last_name, email, company, status, source, tags, created_at, last_activity_at").eq("location_id", loc).order("last_activity_at", { ascending: false, nullsFirst: false }).limit(250),
+    sb.from("crm_contacts").select("id, first_name, last_name, email, phone, company, status, source, tags, created_at, last_activity_at").eq("location_id", loc).order("last_activity_at", { ascending: false, nullsFirst: false }).limit(250),
     sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc),
   ]);
   type P = { first_name: string | null; last_name: string | null; email: string | null } | null;
   const who = (p: unknown) => (p ? fullName(p as NonNullable<P>) : "no contact");
-  const stageName = new Map((stages.data ?? []).map((s) => [s.id, s.name]));
+  const stageName = new Map((stages.data ?? []).map((s) => [s.id as string, s.name as string]));
+  const contactName = new Map((contacts.data ?? []).map((c) => [c.id as string, fullName(c)]));
+  const dealTitle = new Map((deals.data ?? []).map((d) => [d.id as string, d.title as string]));
+  const taskTitle = new Map((tasks.data ?? []).map((t) => [t.id as string, t.title as string]));
   const snapshot = [
     `BUSINESS: ${ctx.current.name}`,
     `TOTAL CONTACTS: ${total.count ?? "unknown"} (the ${contacts.data?.length ?? 0} most recently active are listed below)`,
-    `PIPELINE STAGES IN ORDER: ${(stages.data ?? []).map((s) => s.name).join(" > ") || "none"}`,
+    "", "PIPELINE STAGES IN ORDER:",
+    ...((stages.data ?? []).map((s) => `- ${s.name} | id ${s.id}`)),
     "", `DEALS (${deals.data?.length ?? 0}, most recently updated first):`,
-    ...((deals.data ?? []).map((d) => `- ${d.title} | $${Number(d.value)} | ${d.status} | stage ${stageName.get(d.stage_id) ?? "none"} | ${who(d.crm_contacts)} | created ${day(d.created_at)} | updated ${day(d.updated_at)}`)),
+    ...((deals.data ?? []).map((d) => `- ${d.title} | $${Number(d.value)} | ${d.status} | stage ${stageName.get(d.stage_id) ?? "none"} | ${who(d.crm_contacts)} | created ${day(d.created_at)} | updated ${day(d.updated_at)} | id ${d.id}`)),
     "", `OPEN TASKS (${tasks.data?.length ?? 0}):`,
-    ...((tasks.data ?? []).map((t) => `- ${t.title} | due ${day(t.due_at)} | ${who(t.crm_contacts)}`)),
+    ...((tasks.data ?? []).map((t) => `- ${t.title} | due ${day(t.due_at)} | ${who(t.crm_contacts)} | id ${t.id}`)),
     "", "CONTACTS:",
-    ...((contacts.data ?? []).map((c) => `- ${fullName(c)} | ${c.status} | source ${c.source ?? "unknown"} | ${c.company ?? ""} | tags ${(c.tags ?? []).join(",") || "none"} | added ${day(c.created_at)} | last activity ${day(c.last_activity_at)}`)),
+    ...((contacts.data ?? []).map((c) => `- ${fullName(c)} | ${c.status} | source ${c.source ?? "unknown"} | ${c.company ?? ""} | tags ${(c.tags ?? []).join(",") || "none"} | phone ${c.phone ? "yes" : "no"} | email ${c.email ? "yes" : "no"} | added ${day(c.created_at)} | last activity ${day(c.last_activity_at)} | id ${c.id}`)),
     "", "RECENT ACTIVITY (newest first):",
     ...((acts.data ?? []).map((a) => `[${day(a.created_at)}] ${who(a.crm_contacts)} | ${a.kind}${a.direction ? " " + a.direction : ""}: ${clip(a.body, 240)}`)),
   ].join("\n");
+
+  const acting = ctx.canWrite
+    ? "You can also propose actions with your tools: tasks, notes, contacts, deals, stage moves, status changes and messages. A proposal does nothing by itself. The person sees each one as a card and it only runs when they confirm it, so never say something is done: say you have prepared it for them to confirm. Propose an action only when the person asks for one or clearly wants it, and propose every action a request needs in one go. Use only ids that appear in the snapshot, and never show ids in your reply. If a request is ambiguous, for example two contacts share a name, ask instead of guessing. In messages, never invent prices, dates, availability or promises."
+    : "You can read the snapshot but you cannot change anything: when an action is needed, tell the person what to ask their team for.";
   try {
-    const r = await ask(ai,
-      `You are the assistant inside the ${ctx.current.name} CRM. You answer the team's questions about their pipeline, contacts, tasks and conversations, and you suggest what to do next. You can read the snapshot below but you cannot change anything: when an action is needed, tell the person exactly what to do in the CRM. Lead with the answer. Name specific contacts and deals. When you add numbers up, say what you counted. The snapshot is capped, so if a question needs data that is not in it, say what is missing. ${VOICE}\n\nToday is ${new Date().toISOString().slice(0, 10)}.\n\n<crm_snapshot>\n${snapshot}\n</crm_snapshot>`,
-      turns, { effort: "medium" });
-    if (r.refused) return { error: "The AI declined to answer that." };
-    return r.text ? { answer: r.text } : { error: "The AI returned an empty answer. Try rephrasing." };
+    const res = await ai.beta.messages.create({
+      model: MODEL, max_tokens: 16000, betas: BETAS, fallbacks: "default",
+      system: `You are the assistant inside the ${ctx.current.name} CRM. You answer the team's questions about their pipeline, contacts, tasks and conversations, and you help them act on it. ${acting} Lead with the answer. Name specific contacts and deals. When you add numbers up, say what you counted. The snapshot is capped, so if a question needs data that is not in it, say what is missing. ${VOICE}\n\nToday is ${new Date().toISOString().slice(0, 10)}.\n\n<crm_snapshot>\n${snapshot}\n</crm_snapshot>`,
+      messages: turns, output_config: { effort: "medium" },
+      ...(ctx.canWrite ? { tools: TOOLS } : {}),
+    });
+    if (res.stop_reason === "refusal") return { error: "The AI declined to answer that." };
+    const answer = res.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text").map((b) => b.text).join("").trim();
+    const actions: ProposedAction[] = [];
+    for (const b of res.content) {
+      if (b.type !== "tool_use" || !ctx.canWrite || !(b.name in ActionInput)) continue;
+      const name = b.name as ActionName;
+      const parsed = ActionInput[name].safeParse(b.input);
+      if (!parsed.success) continue;
+      const i = parsed.data as Record<string, any>;
+      const c = i.contact_id ? contactName.get(i.contact_id) : null;
+      // Drop anything that points at a record that is not in this business's snapshot.
+      if (i.contact_id && !c) continue;
+      if (i.stage_id && !stageName.has(i.stage_id)) continue;
+      if (i.deal_id && !dealTitle.has(i.deal_id)) continue;
+      if (i.task_id && !taskTitle.has(i.task_id)) continue;
+      const card: Record<ActionName, [string, string]> = {
+        create_task: ["Add task", `${i.title}${i.due_date ? `, due ${i.due_date}` : ""}${c ? `, for ${c}` : ""}`],
+        complete_task: ["Complete task", taskTitle.get(i.task_id) ?? ""],
+        create_contact: ["Add contact", [[i.first_name, i.last_name].filter(Boolean).join(" "), i.company, i.email, i.phone].filter(Boolean).join(" · ")],
+        set_contact_status: ["Change status", `${c} to ${i.status}`],
+        add_note: [`Add note to ${c}`, i.body],
+        create_deal: ["Create deal", `${i.title}, $${i.value}, in ${stageName.get(i.stage_id)}${c ? `, for ${c}` : ""}`],
+        move_deal: ["Move deal", `${dealTitle.get(i.deal_id)} to ${stageName.get(i.stage_id)}`],
+        send_message: [`Send ${i.channel === "sms" ? "text" : "email"} to ${c}`, `${i.subject ? i.subject + "\n\n" : ""}${i.body}`],
+      };
+      actions.push({ key: b.id, tool: name, input: i, title: card[name][0], detail: card[name][1] });
+    }
+    if (!answer && !actions.length) return { error: "The AI returned an empty answer. Try rephrasing." };
+    return { answer: answer || "Here is what I have prepared. Confirm each one to run it.", actions };
   } catch (e) { return explain(e); }
+}
+
+export type ActionOutcome = { ok: true; message: string } | { ok: false; message: string };
+
+/** Run one action the person has confirmed. Inputs are validated again here; permissions are enforced by the CRM actions and row level security. */
+export async function runAssistantAction(toolName: string, input: unknown): Promise<ActionOutcome> {
+  const ctx = await getContext();
+  if (!ctx.current || !ctx.canWrite) return { ok: false, message: "Your access is read-only." };
+  if (!(toolName in ActionInput)) return { ok: false, message: "Unknown action." };
+  const name = toolName as ActionName;
+  const parsed = ActionInput[name].safeParse(input);
+  if (!parsed.success) return { ok: false, message: "That action was not valid." };
+  const i = parsed.data as Record<string, any>;
+  const loc = ctx.current.id;
+  const sb = await supabaseServer();
+  // Every referenced record must belong to the active business.
+  const owns = async (table: string, rowId: string | null | undefined) =>
+    !rowId || !!(await sb.from(table).select("id").eq("id", rowId).eq("location_id", loc).maybeSingle()).data;
+  if (!(await owns("crm_contacts", i.contact_id)) || !(await owns("crm_deals", i.deal_id)) || !(await owns("crm_stages", i.stage_id)) || !(await owns("crm_tasks", i.task_id))) {
+    return { ok: false, message: "That record is not in this business." };
+  }
+  const form = (o: Record<string, unknown>) => { const f = new FormData(); for (const [k, v] of Object.entries(o)) if (v !== null && v !== undefined) f.set(k, String(v)); return f; };
+  try {
+    switch (name) {
+      case "create_task": await createTask(form({ title: i.title, due_at: i.due_date, contact_id: i.contact_id })); return { ok: true, message: "Task added." };
+      case "complete_task": await toggleTask(i.task_id, true); return { ok: true, message: "Task completed." };
+      case "create_contact": {
+        const r = await insertContact({ first_name: i.first_name, last_name: i.last_name, email: i.email, phone: i.phone, company: i.company, source: i.source ?? "Assistant", tags: [] });
+        return "error" in r ? { ok: false, message: r.error } : { ok: true, message: "Contact added." };
+      }
+      case "set_contact_status": await setContactStatus(i.contact_id, i.status); return { ok: true, message: "Status updated." };
+      case "add_note": await addNote(i.contact_id, form({ body: i.body })); return { ok: true, message: "Note added." };
+      case "create_deal": await createDeal(form({ title: i.title, value: i.value, stage_id: i.stage_id, contact_id: i.contact_id })); return { ok: true, message: "Deal created." };
+      case "move_deal": await moveDeal(i.deal_id, i.stage_id); return { ok: true, message: "Deal moved." };
+      case "send_message": {
+        const r = await sendMessage(i.contact_id, null, form({ channel: i.channel, subject: i.subject, body: i.body }));
+        return r?.sent ? { ok: true, message: "Message sent." } : { ok: false, message: r?.error ?? "Not sent." };
+      }
+    }
+  } catch { return { ok: false, message: "That did not go through. Nothing was changed." }; }
 }

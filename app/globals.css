@@ -195,3 +195,11 @@ tbody tr:hover { background: #fafcfd; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.chat .turn { display: flex; flex-direction: column; gap: 8px; }
+.chat .action { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; max-width: 86%; padding: 12px 14px; border: 1px solid var(--aqua, #30C6CC); border-left-width: 4px; border-radius: 12px; background: #fff; }
+.chat .action-body { flex: 1 1 240px; min-width: 0; }
+.chat .action p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat .action.done { border-color: #2e9e6b; background: #f3fbf7; }
+.chat .action.failed { border-color: #c0392b; }
+.chat .action.dismissed { opacity: .55; border-color: #cfd6dd; }
+.err-text { color: #c0392b; }

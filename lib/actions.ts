@@ -20,28 +20,36 @@ async function scope() {
 const str = (f: FormData, k: string) => { const v = String(f.get(k) ?? "").trim(); return v || null; };
 const clean = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== ""));
 
-export async function createContact(form: FormData) {
+type NewContact = { first_name: string | null; last_name: string | null; email: string | null; phone: string | null; company: string | null; source: string | null; tags: string[] };
+
+/** Create a contact in the CRM and in GHL. Returns the new contact id. */
+export async function insertContact(input: NewContact): Promise<{ id: string } | { error: string }> {
   const { sb, base, loc, ctx } = await scope();
-  if (!ctx.canWrite) throw new Error("Read-only access");
-  const tags = (str(form, "tags") ?? "").split(",").map((t) => t.trim()).filter(Boolean);
-  const row = {
-    ...base, first_name: str(form, "first_name"), last_name: str(form, "last_name"),
-    email: str(form, "email"), phone: str(form, "phone"), company: str(form, "company"),
-    source: str(form, "source") ?? "Manual", tags,
-  };
+  if (!ctx.canWrite) return { error: "Your access is read-only." };
+  const row = { ...base, ...input, source: input.source ?? "Manual", tags: input.tags ?? [] };
   // GHL first so the row is created with its GHL id and the echo webhook lands on the same record.
   const pushed = await ghl(loc, "POST", "/contacts/upsert", (locationId) => clean({
     locationId, firstName: row.first_name, lastName: row.last_name, email: row.email, phone: row.phone,
-    companyName: row.company, source: row.source, tags,
+    companyName: row.company, source: row.source, tags: row.tags,
   }));
   const ghlId: string | null = pushed.ok ? pushed.data?.contact?.id ?? null : null;
   const q = ghlId
     ? sb.from("crm_contacts").upsert({ ...row, ghl_contact_id: ghlId }, { onConflict: "location_id,ghl_contact_id" })
     : sb.from("crm_contacts").insert(row);
   const { data, error } = await q.select("id").single();
-  if (error) throw new Error(error.message);
+  if (error) return { error: error.message };
   revalidatePath("/contacts");
-  redirect(`/contacts/${data.id}`);
+  return { id: data.id };
+}
+
+export async function createContact(form: FormData) {
+  const tags = (str(form, "tags") ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+  const r = await insertContact({
+    first_name: str(form, "first_name"), last_name: str(form, "last_name"), email: str(form, "email"),
+    phone: str(form, "phone"), company: str(form, "company"), source: str(form, "source"), tags,
+  });
+  if ("error" in r) throw new Error(r.error);
+  redirect(`/contacts/${r.id}`);
 }
 
 export async function setContactStatus(id: string, status: string) {
