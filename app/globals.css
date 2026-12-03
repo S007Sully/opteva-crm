@@ -223,3 +223,5 @@ tbody tr:hover { background: #fafcfd; }
 .chat.compact .msg, .chat.compact .action { max-width: 100%; }
 .chat.compact .empty { padding: 12px 0; }
 @media (max-width: 760px) { .askai-fab { right: 12px; bottom: 12px; } .askai-panel { right: 8px; bottom: 64px; } }
+.studio-frame { display: flex; flex-direction: column; gap: 8px; }
+.studio-frame iframe { width: 100%; height: calc(100vh - 190px); min-height: 560px; border: 0; border-radius: var(--r-md); background: var(--card); box-shadow: var(--shadow); }

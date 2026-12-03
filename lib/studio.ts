@@ -2,7 +2,8 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getContext } from "./context";
-import { supabaseServer } from "./supabase/server";
+import { createClient } from "@supabase/supabase-js";
+import { supabaseAdmin, supabaseServer } from "./supabase/server";
 
 const Draft = z.object({
   id: z.string().uuid().nullable(),
@@ -38,4 +39,31 @@ export async function deleteContent(id: string): Promise<{ ok: boolean }> {
   const { error } = await sb.from("crm_content").delete().eq("id", id).eq("location_id", ctx.current.id);
   revalidatePath("/studio");
   return { ok: !error };
+}
+
+export type StudioLink = { url: string; signedIn: boolean };
+
+/**
+ * Address for the embedded Opteva studio, carrying a fresh session for the person who is
+ * already signed in here, so they are not asked to log in twice. The session is minted for
+ * their own verified email only, and is separate from the CRM's own session.
+ * Falls back to the plain address (the studio then shows its own sign-in).
+ */
+export async function studioLink(): Promise<StudioLink> {
+  const ctx = await getContext();
+  const base = (process.env.NEXT_PUBLIC_STUDIO_URL ?? "https://clients.opteva.ai").replace(/\/+$/, "");
+  const plain = `${base}/?embed=1${ctx.current ? `&loc=${ctx.current.id}` : ""}`;
+  if (!ctx.current || !ctx.canWrite || !ctx.email || !process.env.SUPABASE_SERVICE_ROLE_KEY) return { url: plain, signedIn: false };
+  try {
+    const { data, error } = await supabaseAdmin().auth.admin.generateLink({ type: "magiclink", email: ctx.email });
+    const hash = data?.properties?.hashed_token;
+    if (error || !hash) return { url: plain, signedIn: false };
+    // A throwaway client: it must not touch the CRM's own cookies.
+    const anon = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data: v, error: e2 } = await anon.auth.verifyOtp({ token_hash: hash, type: "magiclink" });
+    const s = v?.session;
+    if (e2 || !s || s.user.id !== ctx.userId) return { url: plain, signedIn: false };
+    const frag = new URLSearchParams({ access_token: s.access_token, refresh_token: s.refresh_token, expires_in: String(s.expires_in), token_type: "bearer", type: "magiclink" });
+    return { url: `${plain}#${frag}`, signedIn: true };
+  } catch { return { url: plain, signedIn: false }; }
 }
