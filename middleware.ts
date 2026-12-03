@@ -19,7 +19,7 @@ export async function middleware(req: NextRequest) {
   );
   const { data: { user } } = await supabase.auth.getUser();
   const path = req.nextUrl.pathname;
-  const isPublic = path.startsWith("/login") || path.startsWith("/auth") || path.startsWith("/api/ghl");
+  const isPublic = path.startsWith("/login") || path.startsWith("/auth") || path.startsWith("/api/ghl") || path === "/api/campaigns/run";
   if (!user && !isPublic) {
     const url = req.nextUrl.clone(); url.pathname = "/login"; url.search = "";
     return NextResponse.redirect(url);

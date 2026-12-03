@@ -34,7 +34,7 @@ export default async function StudioPage({ searchParams }: { searchParams: Promi
     sb.from("crm_content").select("id, kind, title, brief, pieces, updated_at").eq("location_id", loc).order("updated_at", { ascending: false }).limit(50),
     sb.from("brand_profiles").select("id").eq("location_id", loc).limit(1).maybeSingle(),
     sb.from("crm_contacts").select("tags").eq("location_id", loc).neq("tags", "{}").limit(5000),
-    sb.from("crm_campaigns").select("id, name, channel, status, total, sent, failed, created_at").eq("location_id", loc).order("created_at", { ascending: false }).limit(10),
+    sb.from("crm_campaigns").select("id, name, channel, status, note, total, sent, failed, created_at").eq("location_id", loc).order("created_at", { ascending: false }).limit(10),
     ghlStatus(loc),
   ]);
   const tags = [...new Set((tagRows.data ?? []).flatMap((r) => (r.tags as string[] | null) ?? []))].sort((a, b) => a.localeCompare(b)).slice(0, 200);

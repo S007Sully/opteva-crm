@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { sendMessage } from "@/lib/actions";
-import { audiencePreview, campaignStep, createCampaign, searchContacts, stopCampaign, type AudiencePreview, type CampaignProgress, type ContactHit } from "@/lib/campaigns";
+import { audiencePreview, campaignProgress, campaignStep, createCampaign, searchContacts, stopCampaign, type AudiencePreview, type CampaignProgress, type ContactHit } from "@/lib/campaigns";
 
 type Progress = Exclude<CampaignProgress, { error: string }>;
 
@@ -49,7 +49,8 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
   const [name, setName] = useState(title);
   const [preview, setPreview] = useState<AudiencePreview | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
-  const stop = useRef(false);
+  const [running, setRunning] = useState<string | null>(null);
+  const [paused, setPaused] = useState<string | null>(null);
 
   useEffect(() => {
     if (who || q.trim().length < 2) { setHits([]); return; }
@@ -85,21 +86,37 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
     if (busy || !preview || "error" in preview || !preview.reachable) return;
     const n = preview.reachable;
     if (!window.confirm(`Send this ${channel === "sms" ? "text" : "email"} to ${n} ${n === 1 ? "contact" : "contacts"} now? This cannot be undone.`)) return;
-    setBusy(true); setError(null); setNote(null); stop.current = false;
+    setBusy(true); setError(null); setNote(null);
     let made: CampaignProgress;
     try { made = await createCampaign({ name, channel, subject: channel === "email" ? subject : null, body: piece.body, audience: { status: (status || null) as "lead" | null, tag: tag || null }, expected: n }); }
     catch { setError("Could not start the campaign. Nothing was sent."); setBusy(false); return; }
     if ("error" in made) { setError(made.error); setBusy(false); return; }
     setProgress(made);
-    const id = made.id;
-    const err = await runCampaign(id, setProgress, () => stop.current);
-    if (stop.current) {
-      const s = await stopCampaign(id).catch(() => null);
-      if (s && !("error" in s)) setProgress(s);
-      setNote("Stopped. Messages already sent stay sent; the rest were cancelled.");
-    } else if (err) setError(err);
-    else setNote("Campaign finished.");
-    setBusy(false); router.refresh();
+    setNote("Sending in the background. You can close this page; it keeps going.");
+    setBusy(false); setRunning(made.id); router.refresh();
+  };
+
+  // Watch a running campaign. The background sender does the work; this only reads the counts.
+  useEffect(() => {
+    if (!running) return;
+    let live = true;
+    const tick = async () => {
+      try {
+        const p = await campaignProgress(running);
+        if (!live || "error" in p) return;
+        setProgress(p); setPaused(p.note ?? null);
+        if (p.done) { setRunning(null); setNote("Campaign finished."); router.refresh(); }
+      } catch { /* keep watching */ }
+    };
+    const t = setInterval(tick, 3000); tick();
+    return () => { live = false; clearInterval(t); };
+  }, [running, router]);
+
+  const cancelRun = async () => {
+    if (!running || !window.confirm("Cancel the rest of this campaign? Messages already sent stay sent.")) return;
+    const s = await stopCampaign(running).catch(() => null);
+    if (s && !("error" in s)) setProgress(s);
+    setRunning(null); setNote("Stopped. Messages already sent stay sent; the rest were cancelled."); router.refresh();
   };
 
   if (!ghl.ready) return <div className="sendbox"><div className="notice" role="status">Sending is off for this business. {ghl.detail}</div><button className="btn btn-ghost btn-sm" onClick={onClose}>Close</button></div>;
@@ -153,10 +170,11 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
           </div>
           <span className="small muted">Use {"{{first_name}}"} in the message to greet each person by name. GHL applies its own do-not-contact rules; blocked sends show as failed.</span>
           {progress && <ProgressLine p={progress} />}
+          {paused && <div className="notice err" role="status">{paused}</div>}
           <div className="row">
-            {!busy
-              ? <button className="btn btn-primary btn-sm" disabled={!!progress || !preview || "error" in preview || !preview.reachable || tooLong || !name.trim() || (channel === "email" && !subject.trim())} onClick={sendMany}>{preview && !("error" in preview) && preview.reachable ? `Send to ${preview.reachable} contacts` : "Send campaign"}</button>
-              : <button className="btn btn-ghost btn-sm" onClick={() => { stop.current = true; setNote("Stopping after the current messages…"); }}>Stop sending</button>}
+            {!running
+              ? <button className="btn btn-primary btn-sm" disabled={busy || !!progress || !preview || "error" in preview || !preview.reachable || tooLong || !name.trim() || (channel === "email" && !subject.trim())} onClick={sendMany}>{preview && !("error" in preview) && preview.reachable ? `Send to ${preview.reachable} contacts` : "Send campaign"}</button>
+              : <button className="btn btn-ghost btn-sm" onClick={cancelRun}>Cancel the rest</button>}
           </div>
         </>
       )}
@@ -166,7 +184,7 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
   );
 }
 
-export type CampaignRow = { id: string; name: string; channel: string; status: string; total: number; sent: number; failed: number; created_at: string };
+export type CampaignRow = { id: string; name: string; channel: string; status: string; note?: string | null; total: number; sent: number; failed: number; created_at: string };
 
 export function Campaigns({ rows }: { rows: CampaignRow[] }) {
   const router = useRouter();
@@ -196,12 +214,13 @@ export function Campaigns({ rows }: { rows: CampaignRow[] }) {
             <div className="body">
               <strong>{c.name}</strong>
               <p>{c.channel === "sms" ? "Text" : "Email"} · {c.created_at.slice(0, 10)} · {c.sent} sent{c.failed ? `, ${c.failed} failed` : ""} of {c.total}</p>
+              {c.status === "sending" && c.note && <span className="small err-text">{c.note}</span>}
               {live?.id === c.id && live.total > 0 && <ProgressLine p={live} />}
             </div>
             {c.status === "sending" ? (
               live?.id === c.id
-                ? <button className="btn btn-ghost btn-sm" onClick={() => { stop.current = true; }}>Pause</button>
-                : <div className="row"><button className="btn btn-primary btn-sm" disabled={!!live} onClick={() => resume(c.id)}>Resume</button><button className="btn btn-ghost btn-sm" disabled={!!live} onClick={() => cancel(c)}>Cancel rest</button></div>
+                ? <button className="btn btn-ghost btn-sm" onClick={() => { stop.current = true; }}>Stop sending now</button>
+                : <div className="row"><button className="btn btn-primary btn-sm" disabled={!!live} onClick={() => resume(c.id)} title="Sends from this page right now. The background sender also keeps going.">Send now</button><button className="btn btn-ghost btn-sm" disabled={!!live} onClick={() => cancel(c)}>Cancel rest</button></div>
             ) : <span className={`pill ${c.status === "done" ? "customer" : "lead"}`}>{c.status === "done" ? "Finished" : "Stopped"}</span>}
           </div>
         ))}

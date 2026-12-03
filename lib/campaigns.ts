@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { fullName, getContext } from "./context";
 import { ghlStatus } from "./ghl";
-import { deliver } from "./send";
+import { sendPending, settle, tally } from "./send";
 import { supabaseServer } from "./supabase/server";
 
 /**
@@ -68,7 +68,7 @@ const NewCampaign = z.object({
   subject: z.string().trim().max(400).nullable(), body: z.string().trim().min(1).max(5000),
   audience: Audience, expected: z.number().int().min(1),
 });
-export type CampaignProgress = { id: string; total: number; sent: number; failed: number; pending: number; done: boolean } | { error: string };
+export type CampaignProgress = { id: string; total: number; sent: number; failed: number; pending: number; done: boolean; note?: string | null } | { error: string };
 
 /** Create a campaign and its recipient list. Nothing is sent until campaignStep runs. */
 export async function createCampaign(input: z.infer<typeof NewCampaign>): Promise<CampaignProgress> {
@@ -93,40 +93,30 @@ export async function createCampaign(input: z.infer<typeof NewCampaign>): Promis
   const { error: e3 } = await t.sb.from("crm_campaign_sends").insert(recipients.map((contact_id) => ({ ...t.base, campaign_id: camp.id, contact_id })));
   if (e3) { await t.sb.from("crm_campaigns").update({ status: "stopped", total: 0 }).eq("id", camp.id); return { error: "Could not build the recipient list. Nothing was sent." }; }
   revalidatePath("/studio");
-  return { id: camp.id, total: recipients.length, sent: 0, failed: 0, pending: recipients.length, done: false };
+  return { id: camp.id, total: recipients.length, sent: 0, failed: 0, pending: recipients.length, done: false, note: null };
 }
 
-async function tally(sb: SupabaseClient, id: string) {
-  const n = async (status: string) => (await sb.from("crm_campaign_sends").select("contact_id", { count: "exact", head: true }).eq("campaign_id", id).eq("status", status)).count ?? 0;
-  const [pending, sent, failed] = await Promise.all([n("pending"), n("sent"), n("failed")]);
-  return { pending, sent, failed };
+/** Counts for a campaign, for the progress bar. Read only. */
+export async function campaignProgress(id: string): Promise<CampaignProgress> {
+  const t = await team();
+  if (!t || !z.string().uuid().safeParse(id).success) return { error: "Your access is read-only." };
+  const { data: camp } = await t.sb.from("crm_campaigns").select("total, status, note").eq("id", id).eq("location_id", t.loc).maybeSingle();
+  if (!camp) return { error: "Campaign not found." };
+  const c = await tally(t.sb, id);
+  return { id, total: camp.total, sent: c.sent, failed: c.failed, pending: c.pending + c.sending, done: camp.status !== "sending", note: camp.note ?? null };
 }
 
-/** Send the next few messages of a campaign. Call repeatedly until done. */
+/** Send the next few messages from the browser. The background sender does the same on a schedule. */
 export async function campaignStep(id: string): Promise<CampaignProgress> {
   const t = await team();
   if (!t || !z.string().uuid().safeParse(id).success) return { error: "Your access is read-only." };
-  const { data: camp } = await t.sb.from("crm_campaigns").select("id, channel, subject, body, status, total").eq("id", id).eq("location_id", t.loc).maybeSingle();
+  const { data: camp } = await t.sb.from("crm_campaigns").select("id, agency_id, location_id, channel, subject, body, author_id, status, total").eq("id", id).eq("location_id", t.loc).maybeSingle();
   if (!camp) return { error: "Campaign not found." };
-  if (camp.status === "sending") {
-    const started = Date.now();
-    const { data: next } = await t.sb.from("crm_campaign_sends").select("contact_id").eq("campaign_id", id).eq("status", "pending").limit(STEP);
-    for (const row of next ?? []) {
-      if (Date.now() - started > 40_000) break;
-      // Claim first. If two tabs run the same campaign, only one of them gets the row.
-      const { data: claimed } = await t.sb.from("crm_campaign_sends").update({ status: "sending" })
-        .eq("campaign_id", id).eq("contact_id", row.contact_id).eq("status", "pending").select("contact_id");
-      if (!claimed?.length) continue;
-      const r = await deliver({ sb: t.sb, loc: t.loc, base: t.base, userId: t.ctx.userId, contactId: row.contact_id, channel: camp.channel, subject: camp.subject, body: camp.body });
-      await t.sb.from("crm_campaign_sends").update(r.ok ? { status: "sent", sent_at: new Date().toISOString() } : { status: "failed", error: r.error.slice(0, 300) })
-        .eq("campaign_id", id).eq("contact_id", row.contact_id);
-    }
-  }
-  const c = await tally(t.sb, id);
-  const done = camp.status !== "sending" || c.pending === 0;
-  await t.sb.from("crm_campaigns").update({ sent: c.sent, failed: c.failed, ...(camp.status === "sending" && c.pending === 0 ? { status: "done" } : {}) }).eq("id", id);
+  if (camp.status === "sending") await sendPending({ sb: t.sb, campaign: camp, limit: STEP, deadline: Date.now() + 40_000 });
+  const c = camp.status === "sending" ? await settle(t.sb, id) : await tally(t.sb, id);
+  const done = camp.status !== "sending" || (c.pending === 0 && c.sending === 0);
   if (done) { revalidatePath("/studio"); revalidatePath("/inbox"); }
-  return { id, total: camp.total, ...c, done };
+  return { id, total: camp.total, sent: c.sent, failed: c.failed, pending: c.pending + c.sending, done, note: null };
 }
 
 /** Stop a campaign. Messages already sent stay sent; the rest are skipped for good. */
@@ -139,5 +129,5 @@ export async function stopCampaign(id: string): Promise<CampaignProgress> {
   const c = await tally(t.sb, id);
   await t.sb.from("crm_campaigns").update({ sent: c.sent, failed: c.failed }).eq("id", id);
   revalidatePath("/studio");
-  return { id, total: camp.total, ...c, done: true };
+  return { id, total: camp.total, sent: c.sent, failed: c.failed, pending: c.sending, done: true, note: null };
 }
