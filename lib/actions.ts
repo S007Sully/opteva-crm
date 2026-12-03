@@ -2,7 +2,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getContext } from "./context";
-import { ghl, V_CONVERSATIONS } from "./ghl";
+import { ghl } from "./ghl";
+import { deliver } from "./send";
 import { mapPipeline } from "./pipeline";
 import { supabaseServer } from "./supabase/server";
 
@@ -161,22 +162,8 @@ export async function sendMessage(contactId: string, _: SendState, form: FormDat
   const subject = str(form, "subject");
   if (!body) return { error: "Write a message first." };
   if (channel === "email" && !subject) return { error: "Add a subject for the email." };
-  const { data: c } = await sb.from("crm_contacts").select("ghl_contact_id, email, phone").eq("id", contactId).maybeSingle();
-  if (!c?.ghl_contact_id) return { error: "This contact is not linked to GHL yet, so there is nowhere to send from." };
-  if (channel === "sms" && !c.phone) return { error: "This contact has no phone number." };
-  if (channel === "email" && !c.email) return { error: "This contact has no email address." };
-
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const pushed = await ghl(loc, "POST", "/conversations/messages", channel === "sms"
-    ? { type: "SMS", contactId: c.ghl_contact_id, message: body }
-    : { type: "Email", contactId: c.ghl_contact_id, subject, html: esc(body).replace(/\n/g, "<br>") }, V_CONVERSATIONS);
-  if (!pushed.ok) return { error: pushed.skipped ? `Not sent. ${pushed.reason}` : `GHL did not send this: ${pushed.reason}` };
-
-  // Keyed on the GHL message id, so the OutboundMessage webhook for this send is a no-op.
-  await sb.from("crm_activities").upsert({
-    ...base, contact_id: contactId, kind: channel, direction: "outbound", author_id: ctx.userId,
-    body: channel === "email" ? `${subject}\n\n${body}` : body, ghl_message_id: pushed.data?.messageId ?? null,
-  }, { onConflict: "location_id,ghl_message_id", ignoreDuplicates: true });
+  const r = await deliver({ sb, loc, base, userId: ctx.userId, contactId, channel, subject, body });
+  if (!r.ok) return { error: r.error };
   revalidatePath("/inbox");
   revalidatePath(`/contacts/${contactId}`);
   return { sent: true };

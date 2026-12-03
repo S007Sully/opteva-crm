@@ -3,6 +3,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { aiContent, type ContentKind } from "@/lib/ai";
 import { deleteContent, saveContent } from "@/lib/studio";
+import { SendPiece } from "./SendPiece";
 
 type Piece = { label: string; subject: string; body: string };
 export type SavedDraft = { id: string; kind: ContentKind; title: string; brief: string | null; pieces: Piece[]; updated_at: string };
@@ -17,7 +18,7 @@ const kinds: { id: ContentKind; label: string; hint: string; platforms?: string[
 const tones = ["Brand default", "Friendly", "Professional", "Bold", "Playful", "Urgent", "Educational"];
 const kindLabel = (k: string) => kinds.find((x) => x.id === k)?.label ?? k;
 
-export function Studio({ business, hasBrand, drafts }: { business: string; hasBrand: boolean; drafts: SavedDraft[] }) {
+export function Studio({ business, hasBrand, drafts, tags, ghl }: { business: string; hasBrand: boolean; drafts: SavedDraft[]; tags: string[]; ghl: { ready: boolean; detail: string } }) {
   const router = useRouter();
   const [kind, setKind] = useState<ContentKind>("social");
   const [platform, setPlatform] = useState("Instagram");
@@ -27,6 +28,7 @@ export function Studio({ business, hasBrand, drafts }: { business: string; hasBr
   const [count, setCount] = useState(3);
   const [doc, setDoc] = useState<{ id: string | null; kind: ContentKind; title: string; brief: string | null; pieces: Piece[] } | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [sending, setSending] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [generating, startGen] = useTransition();
@@ -40,7 +42,7 @@ export function Studio({ business, hasBrand, drafts }: { business: string; hasBr
     startGen(async () => {
       const r = await aiContent({ kind, brief, platform: k.platforms ? platform : undefined, audience, tone: tone === tones[0] ? undefined : tone, count: k.counted ? count : 1 });
       if ("error" in r) { setError(r.error); return; }
-      setDoc({ id: null, kind, title: r.title, brief, pieces: r.pieces }); setDirty(true);
+      setDoc({ id: null, kind, title: r.title, brief, pieces: r.pieces }); setDirty(true); setSending(null);
       setStatus(r.usedBrand ? "Written from your saved brand profile. Review before using." : "No brand profile is saved for this business, so this is in a neutral voice.");
     });
   };
@@ -57,7 +59,7 @@ export function Studio({ business, hasBrand, drafts }: { business: string; hasBr
   };
   const open = (d: SavedDraft) => {
     if (dirty && !window.confirm("Open this draft? Unsaved edits will be lost.")) return;
-    setDoc({ id: d.id, kind: d.kind, title: d.title, brief: d.brief, pieces: d.pieces }); setDirty(false); setStatus(null); setError(null);
+    setDoc({ id: d.id, kind: d.kind, title: d.title, brief: d.brief, pieces: d.pieces }); setDirty(false); setSending(null); setStatus(null); setError(null);
     if (d.brief) setBrief(d.brief); pick(d.kind);
   };
   const remove = async (d: SavedDraft) => {
@@ -126,20 +128,24 @@ export function Studio({ business, hasBrand, drafts }: { business: string; hasBr
               <div className="piece" key={i}>
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <strong>{p.label}</strong>
-                  <button className="btn btn-ghost btn-sm" onClick={() => copy(p)}>Copy</button>
+                  <div className="row">
+                    <button className="btn btn-ghost btn-sm" onClick={() => copy(p)}>Copy</button>
+                    <button className="btn btn-ghost btn-sm" aria-expanded={sending === i} onClick={() => setSending(sending === i ? null : i)}>Send…</button>
+                  </div>
                 </div>
                 {(p.subject || doc.kind === "email" || doc.kind === "ad" || doc.kind === "blog") && (
                   <input className="input" aria-label={`${p.label}: ${doc.kind === "email" ? "subject" : "headline"}`} value={p.subject} onChange={(e) => edit(i, { subject: e.target.value })} />
                 )}
                 <textarea className="textarea" aria-label={`${p.label}: copy`} rows={Math.min(24, Math.max(4, Math.ceil(p.body.length / 70) + p.body.split("\n").length))} value={p.body} onChange={(e) => edit(i, { body: e.target.value })} />
                 <span className="small muted">{p.body.length} characters</span>
+                {sending === i && <SendPiece key={i} piece={p} kind={doc.kind} title={doc.title} tags={tags} ghl={ghl} onClose={() => setSending(null)} />}
               </div>
             ))}
           </div>
         ) : (
           <div className="empty">
             <strong>{generating ? "Writing your draft…" : "Your draft appears here."}</strong>
-            Pick a format, describe what you want, and edit the result before you use it. Nothing is posted or sent from the studio.
+            Pick a format, describe what you want, and edit the result before you use it. Nothing is sent until you choose Send and confirm.
           </div>
         )}
       </div>
