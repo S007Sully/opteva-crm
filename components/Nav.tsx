@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { IconBoard, IconChat, IconCheck, IconGear, IconHome, IconPen, IconSpark, IconUsers } from "./Icons";
+import { IconBoard, IconChart, IconChat, IconCheck, IconGear, IconHome, IconPen, IconSpark, IconUsers } from "./Icons";
 
 const items = [
   { href: "/", label: "Dashboard", icon: <IconHome /> },
@@ -9,6 +9,7 @@ const items = [
   { href: "/pipeline", label: "Pipeline", icon: <IconBoard /> },
   { href: "/tasks", label: "Tasks", icon: <IconCheck /> },
   { href: "/inbox", label: "Inbox", icon: <IconChat /> },
+  { href: "/reports", label: "Reports", icon: <IconChart /> },
   { href: "/studio", label: "Studio", icon: <IconPen /> },
   { href: "/assistant", label: "Assistant", icon: <IconSpark /> },
   { href: "/settings", label: "Settings", icon: <IconGear /> },

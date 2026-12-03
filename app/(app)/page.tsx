@@ -3,6 +3,8 @@ import { ago, fullName, getContext, money } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
+import { TodaysFocus } from "@/components/Focus";
+import { todaysFocus } from "@/lib/digest";
 
 export default async function Dashboard() {
   const ctx = await getContext();
@@ -30,6 +32,7 @@ export default async function Dashboard() {
   });
   const maxVal = Math.max(1, ...byStage.map((s) => s.value));
   const firstName = ctx.email.split("@")[0];
+  const focus = ctx.canWrite ? await todaysFocus(loc).catch(() => null) : null;
 
   return (
     <>
@@ -40,6 +43,8 @@ export default async function Dashboard() {
         </div>
         {ctx.canWrite && <div className="row"><Link href="/contacts?new=1" className="btn btn-ghost">Add contact</Link><Link href="/pipeline?new=1" className="btn btn-primary">New deal</Link></div>}
       </div>
+
+      {focus && <TodaysFocus f={focus} />}
 
       <div className="grid kpis">
         <div className="card kpi"><div className="label">Open pipeline</div><div className="value">{money(pipelineValue)}</div><div className="hint">{open.length} open deals</div></div>

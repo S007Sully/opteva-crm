@@ -23,7 +23,10 @@ export default async function Contacts({ searchParams }: { searchParams: Promise
     <>
       <div className="head">
         <div><h1>Contacts</h1><p>{rows.length} {rows.length === 1 ? "person" : "people"}{sp.q ? ` matching “${sp.q}”` : ""}</p></div>
+        <div className="row">
+        {ctx.canWrite && <a href="/api/contacts/export" className="btn btn-ghost" download>Export CSV</a>}
         {ctx.canWrite && <Link href={sp.new ? "/contacts" : "/contacts?new=1"} className="btn btn-primary">{sp.new ? "Close" : "Add contact"}</Link>}
+        </div>
       </div>
 
       {sp.new && ctx.canWrite && (

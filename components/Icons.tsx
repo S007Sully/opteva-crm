@@ -10,5 +10,6 @@ export const IconPhone = () => <svg {...p}><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0
 export const IconArrow = () => <svg {...p}><path d="M5 12h14M13 6l6 6-6 6" /></svg>;
 export const IconGear = () => <svg {...p}><circle cx="12" cy="12" r="3" /><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" /></svg>;
 export const IconSpark = () => <svg {...p}><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></svg>;
+export const IconChart = () => <svg {...p}><path d="M4 20V10" /><path d="M10 20V4" /><path d="M16 20v-7" /><path d="M22 20H2" /></svg>;
 export const IconPen = () => <svg {...p}><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></svg>;
 export const kindIcon = (k: string) => k === "sms" ? <IconChat /> : k === "email" ? <IconMail /> : k === "call" ? <IconPhone /> : k === "stage_change" ? <IconArrow /> : <IconNote />;
