@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { getContext } from "./context";
 import { ghl } from "./ghl";
 import { deliver } from "./send";
+import { applyRules } from "./rules";
 import { mapPipeline } from "./pipeline";
 import { supabaseServer } from "./supabase/server";
 
@@ -39,7 +40,8 @@ export async function insertContact(input: NewContact): Promise<{ id: string } |
     : sb.from("crm_contacts").insert(row);
   const { data, error } = await q.select("id").single();
   if (error) return { error: error.message };
-  revalidatePath("/contacts");
+  await applyRules(sb, base, ctx.userId, "contact_created", data.id);
+  revalidatePath("/contacts"); revalidatePath("/tasks");
   return { id: data.id };
 }
 
@@ -115,7 +117,8 @@ export async function moveDeal(dealId: string, stageId: string) {
   if (deal.ghl_opportunity_id && stage?.ghl_stage_id) {
     await ghl(loc, "PUT", `/opportunities/${deal.ghl_opportunity_id}`, clean({ pipelineId: stage.ghl_pipeline_id, pipelineStageId: stage.ghl_stage_id, status }));
   }
-  revalidatePath("/pipeline");
+  await applyRules(sb, base, ctx.userId, "deal_stage", deal.contact_id, stageId);
+  revalidatePath("/pipeline"); revalidatePath("/tasks");
 }
 
 export async function createTask(form: FormData) {

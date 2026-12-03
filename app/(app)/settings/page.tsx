@@ -3,6 +3,7 @@ import { ghlStatus } from "@/lib/ghl";
 import { supabaseAdmin, supabaseServer } from "@/lib/supabase/server";
 import { SyncPipeline } from "@/components/SyncPipeline";
 import { Backfill } from "@/components/Backfill";
+import { Rules, type RuleRow } from "@/components/Rules";
 import { FieldDefs } from "@/components/FieldDefs";
 import type { FieldDef } from "@/lib/fields";
 
@@ -18,10 +19,11 @@ export default async function Settings() {
   if (!ctx.canWrite) return <div className="card empty"><strong>Settings are for the team.</strong>Ask your opteva contact if something needs changing.</div>;
   const loc = ctx.current!.id;
   const sb = await supabaseServer();
-  const [status, stages, defs] = await Promise.all([
+  const [status, stages, defs, rules] = await Promise.all([
     ghlStatus(loc),
     sb.from("crm_stages").select("id, name, ghl_stage_id").eq("location_id", loc).order("position"),
     sb.from("crm_field_defs").select("id, key, label, type, options").eq("location_id", loc).order("position"),
+    sb.from("crm_rules").select("id, trigger, stage_id, task_title, due_days, enabled").eq("location_id", loc).order("created_at"),
   ]);
   // integration_log is service-role only. ctx.current is already limited to locations this user can see.
   const log = status.state === "not_configured" ? [] : (await supabaseAdmin().from("integration_log")
@@ -52,6 +54,12 @@ export default async function Settings() {
           ))}
         </div>
         <SyncPipeline disabled={!ready} />
+      </div>
+
+      <div className="card">
+        <h2>Workflow rules</h2>
+        <p className="muted" style={{ margin: "0 0 12px" }}>Automatic follow-up tasks. When something happens, a task is created for you. Rules never send messages. They run when a contact is added or a deal is moved here in the CRM.</p>
+        <Rules rules={(rules.data ?? []) as RuleRow[]} stages={(stages.data ?? []).map((s) => ({ id: s.id, name: s.name }))} />
       </div>
 
       <div className="card">
