@@ -18,7 +18,11 @@ export const getContext = cache(async (): Promise<Ctx> => {
 
   const { data: locs } = await sb.rpc("crm_my_locations");
   const rows = (locs ?? []) as { id: string; agency_id: string; name: string | null; is_client: boolean }[];
-  const locations: Loc[] = rows.map((l) => ({ id: l.id, agency_id: l.agency_id, name: l.name ?? "Untitled" }));
+  // CRM_VISIBLE_LOCATION_IDS (comma separated) narrows the CRM to those businesses. Empty means all.
+  // This trims what the app shows; row level security still decides what a user may read.
+  const only = (process.env.CRM_VISIBLE_LOCATION_IDS ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+  const locations: Loc[] = rows.filter((l) => !only.length || only.includes(l.id))
+    .map((l) => ({ id: l.id, agency_id: l.agency_id, name: l.name ?? "Untitled" }));
 
   const store = await cookies();
   const wanted = store.get("crm_loc")?.value;
