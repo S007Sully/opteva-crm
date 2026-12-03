@@ -3,6 +3,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getContext } from "./context";
 import { ghl, V_CONVERSATIONS } from "./ghl";
+import { mapPipeline } from "./pipeline";
 import { supabaseServer } from "./supabase/server";
 
 /**
@@ -176,38 +177,11 @@ export async function sendMessage(contactId: string, _: SendState, form: FormDat
 export type SyncState = null | { error?: string; ok?: string };
 
 /** Pull the location's GHL pipeline and map its stages onto the board. Matches by GHL id, then by name. */
-export async function syncPipeline(_: SyncState, __: FormData): Promise<SyncState> {
+export async function syncPipeline(_: SyncState, form: FormData): Promise<SyncState> {
   const { sb, base, ctx, loc } = await scope();
   if (!ctx.canWrite) return { error: "Your access is read-only." };
-  const res = await ghl<{ pipelines: { id: string; name: string; stages: { id: string; name: string; position?: number }[] }[] }>(
-    loc, "GET", (locationId) => `/opportunities/pipelines?locationId=${encodeURIComponent(locationId)}`);
-  if (!res.ok) return { error: res.reason };
-  const wanted = String(__.get("pipeline_id") ?? "");
-  const pipelines = res.data?.pipelines ?? [];
-  const p = pipelines.find((x) => x.id === wanted) ?? pipelines[0];
-  if (!p?.stages?.length) return { error: "GHL returned no pipeline stages for this business." };
-
-  const { data: existing } = await sb.from("crm_stages").select("id, name, ghl_stage_id").eq("location_id", loc);
-  const pool = [...(existing ?? [])];
-  const colors = ["#99A1A6", "#197195", "#185C8D", "#182B63", "#30C6CC"];
-  let mapped = 0, created = 0;
-  const ordered = [...p.stages].sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
-  for (const [i, s] of ordered.entries()) {
-    const at = pool.findIndex((e) => e.ghl_stage_id === s.id);
-    const byName = at >= 0 ? at : pool.findIndex((e) => !e.ghl_stage_id && e.name.trim().toLowerCase() === s.name.trim().toLowerCase());
-    if (byName >= 0) {
-      const [hit] = pool.splice(byName, 1);
-      await sb.from("crm_stages").update({ name: s.name, position: i, ghl_pipeline_id: p.id, ghl_stage_id: s.id }).eq("id", hit.id);
-      mapped++;
-    } else {
-      await sb.from("crm_stages").insert({ ...base, name: s.name, position: i, color: colors[i % colors.length], ghl_pipeline_id: p.id, ghl_stage_id: s.id });
-      created++;
-    }
-  }
-  // Stages that exist only in the CRM stay, after the GHL ones.
-  for (const [i, e] of pool.filter((e) => !e.ghl_stage_id).entries()) {
-    await sb.from("crm_stages").update({ position: ordered.length + i }).eq("id", e.id);
-  }
+  const r = await mapPipeline(sb, loc, base, String(form.get("pipeline_id") ?? ""));
+  if ("error" in r) return { error: r.error };
   revalidatePath("/pipeline"); revalidatePath("/settings"); revalidatePath("/");
-  return { ok: `Synced “${p.name}”: ${mapped} matched, ${created} added.` };
+  return { ok: `Synced “${r.name}”: ${r.mapped} matched, ${r.created} added.` };
 }

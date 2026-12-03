@@ -2,6 +2,10 @@ import { ago, getContext } from "@/lib/context";
 import { ghlStatus } from "@/lib/ghl";
 import { supabaseAdmin, supabaseServer } from "@/lib/supabase/server";
 import { SyncPipeline } from "@/components/SyncPipeline";
+import { Backfill } from "@/components/Backfill";
+
+// The import runs one page of GHL data per request; allow headroom for a slow page.
+export const maxDuration = 60;
 
 const label: Record<string, string> = {
   ready: "Connected", not_configured: "Server key missing", no_location: "No GHL location", no_token: "Not connected", expired: "Token expired",
@@ -45,6 +49,12 @@ export default async function Settings() {
           ))}
         </div>
         <SyncPipeline disabled={!ready} />
+      </div>
+
+      <div className="card">
+        <h2>Import existing GHL data</h2>
+        <p className="muted" style={{ margin: "0 0 12px" }}>Brings in every contact, the deals in the linked pipeline, and the 500 most recent conversations. Safe to run more than once: nothing is duplicated.</p>
+        <Backfill disabled={!ready} />
       </div>
 
       <div className="card">
