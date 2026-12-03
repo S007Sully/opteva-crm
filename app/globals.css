@@ -230,3 +230,5 @@ tbody tr:hover { background: #fafcfd; }
 .hit:hover, .hit:focus-visible { background: var(--aqua-soft); outline: none; }
 .bar { height: 8px; border-radius: 999px; background: #e6ecf1; overflow: hidden; margin-bottom: 4px; }
 .bar > div { height: 100%; background: var(--teal); border-radius: 999px; transition: width .3s; }
+.copy-btn { align-self: flex-start; border: 1px solid var(--line); background: #fff; color: var(--teal); font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; cursor: pointer; }
+.copy-btn:hover, .copy-btn:focus-visible { border-color: var(--teal); outline: none; }

@@ -29,6 +29,10 @@ export function Assistant({ business, canWrite, contactId, compact }: { business
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const router = useRouter();
+  const [copied, setCopied] = useState<number | null>(null);
+  const copy = async (i: number, text: string) => {
+    try { await navigator.clipboard.writeText(text); setCopied(i); setTimeout(() => setCopied((c) => (c === i ? null : c)), 1800); } catch { setError("Copy was blocked by the browser. Select the text and copy it manually."); }
+  };
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [turns, pending]);
 
@@ -77,11 +81,13 @@ export function Assistant({ business, canWrite, contactId, compact }: { business
         {turns.map((t, i) => (
           <div key={i} className="turn">
             <div className={`msg ${t.role === "user" ? "out" : ""}`}>{t.content}</div>
+            {t.role === "assistant" && <button type="button" className="copy-btn" onClick={() => copy(i, t.content)} aria-live="polite">{copied === i ? "Copied" : "Copy"}</button>}
             {t.cards?.map((c) => (
               <div key={c.key} className={`action ${c.state}`}>
                 <div className="action-body">
                   <strong>{c.title}</strong>
                   <p>{c.detail}</p>
+                  <button type="button" className="copy-btn" onClick={() => copy(1000 + i, c.detail)}>Copy text</button>
                   {c.note && <span className={`small ${c.state === "failed" ? "err-text" : "muted"}`} role="status">{c.note}</span>}
                   {c.state === "dismissed" && <span className="small muted">Dismissed.</span>}
                 </div>
