@@ -23,7 +23,7 @@ const flatten = (turns: Turn[]): ChatTurn[] => turns.map((t) => ({
   content: [t.content, ...(t.cards ?? []).map((c) => `[Proposed: ${c.title}: ${c.detail.replace(/\s+/g, " ").slice(0, 300)} (${outcome(c)})]`)].join("\n"),
 }));
 
-export function Assistant({ business, canWrite }: { business: string; canWrite: boolean }) {
+export function Assistant({ business, canWrite, contactId, compact }: { business: string; canWrite: boolean; contactId?: string | null; compact?: boolean }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +38,7 @@ export function Assistant({ business, canWrite }: { business: string; canWrite: 
     const next: Turn[] = [...turns, { role: "user", content: question }];
     setTurns(next); setText(""); setError(null);
     start(async () => {
-      const r = await aiAsk(flatten(next));
+      const r = await aiAsk(flatten(next), { contactId });
       if ("error" in r) setError(r.error);
       else setTurns([...next, { role: "assistant", content: r.answer, cards: r.actions.map((a) => ({ ...a, state: "pending" as const })) }]);
     });
@@ -61,10 +61,10 @@ export function Assistant({ business, canWrite }: { business: string; canWrite: 
   };
 
   return (
-    <div className="card chat">
+    <div className={compact ? "chat compact" : "card chat"}>
       {!turns.length && (
         <div className="empty" style={{ paddingBottom: 8 }}>
-          <strong>Ask anything about {business}.</strong>
+          <strong>{contactId ? "Ask about this contact, or anything else." : `Ask anything about ${business}.`}</strong>
           {canWrite
             ? "The assistant reads your pipeline, contacts, tasks and recent conversations. It can prepare tasks, notes, deals and messages for you. Nothing runs until you confirm it."
             : "The assistant reads your pipeline, contacts, tasks and recent conversations. It can advise, but it cannot change anything."}

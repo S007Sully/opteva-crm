@@ -203,3 +203,23 @@ tbody tr:hover { background: #fafcfd; }
 .chat .action.failed { border-color: #c0392b; }
 .chat .action.dismissed { opacity: .55; border-color: #cfd6dd; }
 .err-text { color: #c0392b; }
+
+/* Studio */
+.studio { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: start; }
+.stack { display: flex; flex-direction: column; gap: 14px; }
+.piece { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+@media (max-width: 1000px) { .studio { grid-template-columns: minmax(0, 1fr); } }
+
+/* Ask AI */
+.askai-fab { position: fixed; right: 20px; bottom: 20px; z-index: 40; display: inline-flex; align-items: center; gap: 8px; padding: 12px 18px; border: 0; border-radius: 999px; background: linear-gradient(90deg, var(--navy), var(--teal)); color: #fff; font-weight: 700; cursor: pointer; box-shadow: 0 8px 24px rgba(24, 43, 99, 0.3); }
+.askai-fab:focus-visible, .askai-panel button:focus-visible { outline: 3px solid var(--aqua); outline-offset: 2px; }
+.askai-fab svg, .askai-head svg { width: 18px; height: 18px; }
+.askai-panel { position: fixed; right: 20px; bottom: 76px; z-index: 41; width: min(420px, calc(100vw - 32px)); max-height: min(680px, calc(100vh - 100px)); display: flex; flex-direction: column; background: var(--card); border-radius: var(--r-md); border: 1px solid rgba(48, 198, 204, 0.45); box-shadow: 0 16px 48px rgba(24, 43, 99, 0.28); overflow: hidden; }
+.askai-panel[hidden] { display: none; }
+.askai-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; }
+.askai-head strong { display: inline-flex; align-items: center; gap: 8px; color: var(--navy); }
+.chat.compact { display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 0 16px 16px; overflow-y: auto; }
+.chat.compact .messages { max-height: none; }
+.chat.compact .msg, .chat.compact .action { max-width: 100%; }
+.chat.compact .empty { padding: 12px 0; }
+@media (max-width: 760px) { .askai-fab { right: 12px; bottom: 12px; } .askai-panel { right: 8px; bottom: 64px; } }

@@ -2,6 +2,7 @@ import { getContext } from "@/lib/context";
 import { Nav } from "@/components/Nav";
 import { Wordmark } from "@/components/Wordmark";
 import { LocationSwitcher } from "@/components/LocationSwitcher";
+import { AskAi } from "@/components/AskAi";
 import { signOut } from "../login/actions";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
@@ -23,6 +24,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <div className="card empty"><strong>No business is linked to your account yet.</strong>Ask your opteva admin to add you to a location.</div>
         )}
       </main>
+      {ctx.current && <AskAi business={ctx.current.name} canWrite={ctx.canWrite} />}
     </div>
   );
 }
