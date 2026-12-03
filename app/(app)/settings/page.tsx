@@ -1,0 +1,75 @@
+import { ago, getContext } from "@/lib/context";
+import { ghlStatus } from "@/lib/ghl";
+import { supabaseAdmin, supabaseServer } from "@/lib/supabase/server";
+import { SyncPipeline } from "@/components/SyncPipeline";
+
+const label: Record<string, string> = {
+  ready: "Connected", not_configured: "Server key missing", no_location: "No GHL location", no_token: "Not connected", expired: "Token expired",
+};
+
+export default async function Settings() {
+  const ctx = await getContext();
+  if (!ctx.canWrite) return <div className="card empty"><strong>Settings are for the team.</strong>Ask your opteva contact if something needs changing.</div>;
+  const loc = ctx.current!.id;
+  const sb = await supabaseServer();
+  const [status, stages] = await Promise.all([
+    ghlStatus(loc),
+    sb.from("crm_stages").select("id, name, ghl_stage_id").eq("location_id", loc).order("position"),
+  ]);
+  // integration_log is service-role only. ctx.current is already limited to locations this user can see.
+  const log = status.state === "not_configured" ? [] : (await supabaseAdmin().from("integration_log")
+    .select("id, method, endpoint, status_code, response_body, created_at").eq("location_id", loc).eq("provider", "gohighlevel")
+    .order("created_at", { ascending: false }).limit(15)).data ?? [];
+  const rows = stages.data ?? [];
+  const unmapped = rows.filter((s) => !s.ghl_stage_id).length;
+  const ready = status.state === "ready";
+
+  return (
+    <>
+      <div className="head"><div><h1>Settings</h1><p>How {ctx.current!.name} talks to GHL</p></div></div>
+
+      <div className="card">
+        <h2><span>GHL connection</span><span className={`pill ${ready ? "customer" : "overdue"}`}>{label[status.state]}</span></h2>
+        <p className="muted" style={{ margin: 0 }}>{ready ? "Changes you make here are pushed to GHL: new contacts, notes, deals, stage moves, tasks and replies." : status.detail}</p>
+      </div>
+
+      <div className="card">
+        <h2><span>Pipeline stages</span><span className={`pill ${unmapped ? "today" : "customer"}`}>{unmapped ? `${unmapped} not linked` : "All linked"}</span></h2>
+        <p className="muted" style={{ margin: "0 0 12px" }}>A stage must be linked to a GHL stage before deals in it sync both ways.</p>
+        <div className="list" style={{ marginBottom: 12 }}>
+          {rows.map((s) => (
+            <div className="list-item" key={s.id}>
+              <div className="body"><strong>{s.name}</strong></div>
+              <span className={`pill ${s.ghl_stage_id ? "customer" : "lead"}`}>{s.ghl_stage_id ? "Linked" : "CRM only"}</span>
+            </div>
+          ))}
+        </div>
+        <SyncPipeline disabled={!ready} />
+      </div>
+
+      <div className="card">
+        <h2>Recent pushes to GHL</h2>
+        {log.length ? (
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>When</th><th>Action</th><th>Result</th></tr></thead>
+              <tbody>
+                {log.map((l) => {
+                  const ok = !!l.status_code && l.status_code < 300;
+                  const err = (l.response_body as { error?: string } | null)?.error;
+                  return (
+                    <tr key={l.id}>
+                      <td className="small muted">{ago(l.created_at)}</td>
+                      <td className="small">{l.method} {l.endpoint}</td>
+                      <td><span className={`pill ${ok ? "customer" : "overdue"}`}>{ok ? "Sent" : "Failed"}</span>{err && <span className="small muted" style={{ marginLeft: 8 }}>{err}</span>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : <div className="empty"><strong>Nothing pushed yet.</strong>Each change sent to GHL is listed here with its result.</div>}
+      </div>
+    </>
+  );
+}

@@ -1,14 +1,16 @@
 import Link from "next/link";
 import { ago, fullName, getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
+import { ghlStatus } from "@/lib/ghl";
+import { ReplyForm } from "@/components/ReplyForm";
 
-type C = { id: string; first_name: string | null; last_name: string | null; email: string | null };
+type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null };
 
 export default async function Inbox({ searchParams }: { searchParams: Promise<{ c?: string }> }) {
   const sp = await searchParams;
   const ctx = await getContext();
   const sb = await supabaseServer();
-  const { data } = await sb.from("crm_activities").select("id, kind, direction, body, created_at, contact_id, crm_contacts(id, first_name, last_name, email)")
+  const { data } = await sb.from("crm_activities").select("id, kind, direction, body, created_at, contact_id, crm_contacts(id, first_name, last_name, email, phone)")
     .eq("location_id", ctx.current!.id).in("kind", ["sms", "email", "call"]).order("created_at", { ascending: false }).limit(400);
   const all = data ?? [];
   const threads = new Map<string, { contact: C; last: (typeof all)[number] }>();
@@ -20,11 +22,12 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
   const activeId = sp.c ?? list[0]?.contact.id;
   const active = list.find((t) => t.contact.id === activeId);
   const messages = all.filter((m) => m.contact_id === activeId).reverse();
+  const status = ctx.canWrite ? await ghlStatus(ctx.current!.id) : null;
 
   return (
     <>
       <div className="head"><div><h1>Inbox</h1><p>Texts, emails and calls across every contact</p></div></div>
-      <div className="banner"><span><strong>Replies send through GHL.</strong> Sending from here turns on once this business’s GHL connection is authorised.</span></div>
+      {status && status.state !== "ready" && <div className="banner"><span><strong>Replies are off for this business.</strong> {status.detail}</span></div>}
       {list.length ? (
         <div className="inbox">
           <div className="card thread-list">
@@ -48,6 +51,9 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
                 </div>
               ))}
             </div>
+            {active && status?.state === "ready" && (
+              <ReplyForm key={active.contact.id} contactId={active.contact.id} defaultChannel={active.last.kind === "email" ? "email" : "sms"} hasPhone={!!active.contact.phone} hasEmail={!!active.contact.email} />
+            )}
           </div>
         </div>
       ) : <div className="card empty"><strong>No conversations yet.</strong>Inbound and outbound messages from GHL appear here in real time.</div>}

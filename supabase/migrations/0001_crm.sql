@@ -141,6 +141,7 @@ begin
   end if;
   return new;
 end; $$;
+revoke all on function public.crm_touch_contact() from public, anon, authenticated;
 create trigger crm_activities_touch after insert on public.crm_activities for each row execute function public.crm_touch_contact();
 
 -- RLS: read = crm_can_read, write = crm_can_write. Clients may add notes.

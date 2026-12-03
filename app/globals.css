@@ -154,6 +154,9 @@ tbody tr:hover { background: #fafcfd; }
 .msg.out { align-self: flex-end; background: var(--teal); color: #fff; }
 .msg .when { display: block; font-size: 11px; opacity: 0.7; margin-top: 4px; }
 
+.reply { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.msg { white-space: pre-wrap; }
+
 /* Banner */
 .banner { border-radius: var(--r-md); padding: 14px 18px; background: linear-gradient(90deg, var(--navy), var(--teal)); color: #fff; display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
 
