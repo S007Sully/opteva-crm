@@ -23,7 +23,7 @@ export default async function StudioPage({ searchParams }: { searchParams: Promi
       <div><h1>Studio</h1><p>{copy ? "Emails, texts, ads and posts in your brand voice" : "Your Opteva content studio: create, check, schedule and publish"}</p></div>
       <nav className="row" aria-label="Studio sections">
         <Link href="/studio" className={`btn btn-sm ${copy ? "btn-ghost" : "btn-primary"}`} aria-current={copy ? undefined : "page"}>Content studio</Link>
-        <Link href="/studio?tab=copy" className={`btn btn-sm ${copy ? "btn-primary" : "btn-ghost"}`} aria-current={copy ? "page" : undefined}>Quick copy</Link>
+        <Link href="/studio?tab=copy" className={`btn btn-sm ${copy ? "btn-primary" : "btn-ghost"}`} aria-current={copy ? "page" : undefined}>Writer</Link>
       </nav>
     </div>
   );
