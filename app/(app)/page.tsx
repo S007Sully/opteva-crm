@@ -1,0 +1,109 @@
+import Link from "next/link";
+import { ago, fullName, getContext, money } from "@/lib/context";
+import { supabaseServer } from "@/lib/supabase/server";
+import { kindIcon } from "@/components/Icons";
+import { TaskCheck } from "@/components/TaskCheck";
+
+export default async function Dashboard() {
+  const ctx = await getContext();
+  const loc = ctx.current!.id;
+  const sb = await supabaseServer();
+  const weekAgo = new Date(Date.now() - 7 * 86400e3).toISOString();
+  const endOfToday = new Date(); endOfToday.setHours(23, 59, 59, 999);
+
+  const [deals, stages, newLeads, tasks, activity] = await Promise.all([
+    sb.from("crm_deals").select("value, status, stage_id").eq("location_id", loc),
+    sb.from("crm_stages").select("id, name, position, color").eq("location_id", loc).order("position"),
+    sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc).gte("created_at", weekAgo),
+    sb.from("crm_tasks").select("id, title, due_at, done, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).eq("done", false).lte("due_at", endOfToday.toISOString()).order("due_at").limit(6),
+    sb.from("crm_activities").select("id, kind, body, created_at, direction, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).order("created_at", { ascending: false }).limit(8),
+  ]);
+
+  const all = deals.data ?? [];
+  const open = all.filter((d) => d.status === "open");
+  const won = all.filter((d) => d.status === "won");
+  const closed = won.length + all.filter((d) => d.status === "lost").length;
+  const pipelineValue = open.reduce((s, d) => s + Number(d.value), 0);
+  const byStage = (stages.data ?? []).map((s) => {
+    const ds = all.filter((d) => d.stage_id === s.id && d.status !== "lost");
+    return { ...s, count: ds.length, value: ds.reduce((a, d) => a + Number(d.value), 0) };
+  });
+  const maxVal = Math.max(1, ...byStage.map((s) => s.value));
+  const firstName = ctx.email.split("@")[0];
+
+  return (
+    <>
+      <div className="head">
+        <div>
+          <h1>{ctx.current!.name}</h1>
+          <p>Welcome back, {firstName}. Here’s where things stand.</p>
+        </div>
+        {ctx.canWrite && <div className="row"><Link href="/contacts?new=1" className="btn btn-ghost">Add contact</Link><Link href="/pipeline?new=1" className="btn btn-primary">New deal</Link></div>}
+      </div>
+
+      <div className="grid kpis">
+        <div className="card kpi"><div className="label">Open pipeline</div><div className="value">{money(pipelineValue)}</div><div className="hint">{open.length} open deals</div></div>
+        <div className="card kpi"><div className="label">Won</div><div className="value">{money(won.reduce((s, d) => s + Number(d.value), 0))}</div><div className="hint">{won.length} deals closed</div></div>
+        <div className="card kpi"><div className="label">New leads</div><div className="value">{newLeads.count ?? 0}</div><div className="hint">Last 7 days</div></div>
+        <div className="card kpi"><div className="label">Win rate</div><div className="value">{closed ? Math.round((won.length / closed) * 100) : 0}%</div><div className="hint">{closed} decided deals</div></div>
+      </div>
+
+      <div className="grid two">
+        <div className="card">
+          <h2>Pipeline by stage <Link href="/pipeline">Open board</Link></h2>
+          <div className="list">
+            {byStage.map((s) => (
+              <div key={s.id} style={{ display: "grid", gridTemplateColumns: "110px minmax(0,1fr) 90px", gap: 12, alignItems: "center", padding: "8px 0" }}>
+                <span style={{ fontWeight: 600 }}>{s.name}</span>
+                <div style={{ background: "#eef2f6", borderRadius: 999, height: 10, overflow: "hidden" }}>
+                  <div style={{ width: `${(s.value / maxVal) * 100}%`, minWidth: s.value ? 6 : 0, height: "100%", borderRadius: 999, background: s.color ?? "var(--teal)" }} />
+                </div>
+                <span className="num small"><strong>{money(s.value)}</strong> <span className="muted">· {s.count}</span></span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="card">
+          <h2>Due today <Link href="/tasks">All tasks</Link></h2>
+          {tasks.data?.length ? (
+            <div className="list">
+              {tasks.data.map((t) => {
+                const c = t.crm_contacts as unknown as { id: string; first_name: string | null; last_name: string | null; email: string | null } | null;
+                const overdue = t.due_at && new Date(t.due_at) < new Date(new Date().setHours(0, 0, 0, 0));
+                return (
+                  <div className="list-item" key={t.id}>
+                    <TaskCheck id={t.id} done={t.done} disabled={!ctx.canWrite} />
+                    <div className="body"><strong>{t.title}</strong>{c && <p><Link href={`/contacts/${c.id}`}>{fullName(c)}</Link></p>}</div>
+                    <span className={`pill ${overdue ? "overdue" : "today"}`}>{overdue ? "Overdue" : "Today"}</span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : <div className="empty"><strong>Nothing due today.</strong>Follow-ups you schedule show up here.</div>}
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>Recent activity <Link href="/inbox">Inbox</Link></h2>
+        {activity.data?.length ? (
+          <div className="list">
+            {activity.data.map((a) => {
+              const c = a.crm_contacts as unknown as { id: string; first_name: string | null; last_name: string | null; email: string | null } | null;
+              return (
+                <div className="list-item" key={a.id}>
+                  <span className="kind">{kindIcon(a.kind)}</span>
+                  <div className="body">
+                    <strong>{c ? <Link href={`/contacts/${c.id}`}>{fullName(c)}</Link> : "System"}</strong>
+                    <p>{a.body}</p>
+                  </div>
+                  <span className="muted small">{ago(a.created_at)}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : <div className="empty"><strong>No activity yet.</strong>Messages, calls and notes from GHL land here as they happen.</div>}
+      </div>
+    </>
+  );
+}
