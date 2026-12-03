@@ -50,6 +50,7 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
   const [preview, setPreview] = useState<AudiencePreview | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [running, setRunning] = useState<string | null>(null);
+  const [at, setAt] = useState("");
   const [paused, setPaused] = useState<string | null>(null);
 
   useEffect(() => {
@@ -88,9 +89,13 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
     if (!window.confirm(`Send this ${channel === "sms" ? "text" : "email"} to ${n} ${n === 1 ? "contact" : "contacts"} now? This cannot be undone.`)) return;
     setBusy(true); setError(null); setNote(null);
     let made: CampaignProgress;
-    try { made = await createCampaign({ name, channel, subject: channel === "email" ? subject : null, body: piece.body, audience: { status: (status || null) as "lead" | null, tag: tag || null }, expected: n }); }
+    try { made = await createCampaign({ name, channel, subject: channel === "email" ? subject : null, body: piece.body, audience: { status: (status || null) as "lead" | null, tag: tag || null }, expected: n, scheduledAt: at ? new Date(at).toISOString() : null }); }
     catch { setError("Could not start the campaign. Nothing was sent."); setBusy(false); return; }
     if ("error" in made) { setError(made.error); setBusy(false); return; }
+    if (at) {
+      setNote(`Scheduled for ${new Date(at).toLocaleString()}. It sends in the background at that time; recipients are locked in now.`);
+      setBusy(false); setAt(""); router.refresh(); return;
+    }
     setProgress(made);
     setNote("Sending in the background. You can close this page; it keeps going.");
     setBusy(false); setRunning(made.id); router.refresh();
@@ -160,6 +165,8 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
             <div className="field"><label htmlFor="sp_name">Campaign name</label><input id="sp_name" className="input" maxLength={120} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} /></div>
             <div className="field"><label htmlFor="sp_status">Status</label>
               <select id="sp_status" className="select" value={status} disabled={busy} onChange={(e) => setStatus(e.target.value)}><option value="">Any status</option><option value="lead">Leads</option><option value="active">Active</option><option value="customer">Customers</option><option value="lost">Lost</option></select></div>
+            <div className="field"><label htmlFor="sp_at">Send at (optional)</label>
+              <input id="sp_at" type="datetime-local" className="input" value={at} disabled={busy || !!running} onChange={(e) => setAt(e.target.value)} /></div>
             <div className="field"><label htmlFor="sp_tag">Tag</label>
               <select id="sp_tag" className="select" value={tag} disabled={busy} onChange={(e) => setTag(e.target.value)}><option value="">Any tag</option>{tags.map((t) => <option key={t}>{t}</option>)}</select></div>
           </div>
@@ -168,12 +175,12 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
               : preview.reachable === 0 ? `Nobody here can receive this. ${preview.matching} match, but none are linked to GHL with ${channel === "sms" ? "a phone number" : "an email address"}.`
               : `${preview.reachable} of ${preview.matching} matching contacts can receive this${preview.capped ? " (campaigns are capped at 500 per send)" : ""}. Includes ${preview.sample.join(", ")}${preview.reachable > preview.sample.length ? " and others" : ""}.`}
           </div>
-          <span className="small muted">Use {"{{first_name}}"} in the message to greet each person by name. GHL applies its own do-not-contact rules; blocked sends show as failed.</span>
+          <span className="small muted">Use {"{{first_name}}"} in the message to greet each person by name. People who replied STOP are left out automatically. GHL also applies its own do-not-contact rules; those show as failed.</span>
           {progress && <ProgressLine p={progress} />}
           {paused && <div className="notice err" role="status">{paused}</div>}
           <div className="row">
             {!running
-              ? <button className="btn btn-primary btn-sm" disabled={busy || !!progress || !preview || "error" in preview || !preview.reachable || tooLong || !name.trim() || (channel === "email" && !subject.trim())} onClick={sendMany}>{preview && !("error" in preview) && preview.reachable ? `Send to ${preview.reachable} contacts` : "Send campaign"}</button>
+              ? <button className="btn btn-primary btn-sm" disabled={busy || !!progress || !preview || "error" in preview || !preview.reachable || tooLong || !name.trim() || (channel === "email" && !subject.trim())} onClick={sendMany}>{preview && !("error" in preview) && preview.reachable ? `${at ? "Schedule for" : "Send to"} ${preview.reachable} contacts` : "Send campaign"}</button>
               : <button className="btn btn-ghost btn-sm" onClick={cancelRun}>Cancel the rest</button>}
           </div>
         </>
@@ -184,7 +191,7 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
   );
 }
 
-export type CampaignRow = { id: string; name: string; channel: string; status: string; note?: string | null; total: number; sent: number; failed: number; created_at: string };
+export type CampaignRow = { id: string; name: string; channel: string; status: string; note?: string | null; scheduled_at?: string | null; total: number; sent: number; failed: number; created_at: string };
 
 export function Campaigns({ rows }: { rows: CampaignRow[] }) {
   const router = useRouter();
@@ -198,7 +205,7 @@ export function Campaigns({ rows }: { rows: CampaignRow[] }) {
     setLive(null); router.refresh();
   };
   const cancel = async (c: CampaignRow) => {
-    if (!window.confirm(`Cancel the rest of “${c.name}”? Messages already sent stay sent.`)) return;
+    if (!window.confirm(c.status === "scheduled" ? `Cancel “${c.name}”? Nothing will be sent.` : `Cancel the rest of “${c.name}”? Messages already sent stay sent.`)) return;
     const r = await stopCampaign(c.id).catch(() => null);
     if (!r || "error" in r) setError(r && "error" in r ? r.error : "Could not cancel that campaign.");
     router.refresh();
@@ -213,7 +220,7 @@ export function Campaigns({ rows }: { rows: CampaignRow[] }) {
           <div className="list-item" key={c.id}>
             <div className="body">
               <strong>{c.name}</strong>
-              <p>{c.channel === "sms" ? "Text" : "Email"} · {c.created_at.slice(0, 10)} · {c.sent} sent{c.failed ? `, ${c.failed} failed` : ""} of {c.total}</p>
+              <p>{c.channel === "sms" ? "Text" : "Email"} · {c.status === "scheduled" && c.scheduled_at ? <>Scheduled for <time suppressHydrationWarning dateTime={c.scheduled_at}>{new Date(c.scheduled_at).toLocaleString()}</time> · {c.total} recipients</> : <>{c.created_at.slice(0, 10)} · {c.sent} sent{c.failed ? `, ${c.failed} failed` : ""} of {c.total}</>}</p>
               {c.status === "sending" && c.note && <span className="small err-text">{c.note}</span>}
               {live?.id === c.id && live.total > 0 && <ProgressLine p={live} />}
             </div>
@@ -221,6 +228,8 @@ export function Campaigns({ rows }: { rows: CampaignRow[] }) {
               live?.id === c.id
                 ? <button className="btn btn-ghost btn-sm" onClick={() => { stop.current = true; }}>Stop sending now</button>
                 : <div className="row"><button className="btn btn-primary btn-sm" disabled={!!live} onClick={() => resume(c.id)} title="Sends from this page right now. The background sender also keeps going.">Send now</button><button className="btn btn-ghost btn-sm" disabled={!!live} onClick={() => cancel(c)}>Cancel rest</button></div>
+            ) : c.status === "scheduled" ? (
+              <button className="btn btn-ghost btn-sm" disabled={!!live} onClick={() => cancel(c)}>Cancel</button>
             ) : <span className={`pill ${c.status === "done" ? "customer" : "lead"}`}>{c.status === "done" ? "Finished" : "Stopped"}</span>}
           </div>
         ))}

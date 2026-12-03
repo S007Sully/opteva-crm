@@ -31,8 +31,8 @@ function matching(sb: SupabaseClient, loc: string, a: AudienceInput, columns: st
   if (a.tag) q = q.contains("tags", [a.tag]);
   return q;
 }
-const reachable = <T extends { not: (c: string, o: string, v: null) => T }>(q: T, channel: "sms" | "email") =>
-  q.not("ghl_contact_id", "is", null).not(channel === "sms" ? "phone" : "email", "is", null);
+const reachable = <T extends { not: (c: string, o: string, v: null) => T; eq: (c: string, v: boolean) => T }>(q: T, channel: "sms" | "email") =>
+  q.not("ghl_contact_id", "is", null).not(channel === "sms" ? "phone" : "email", "is", null).eq(channel === "sms" ? "sms_opt_out" : "email_opt_out", false);
 
 export type ContactHit = { id: string; name: string; hasPhone: boolean; hasEmail: boolean; linked: boolean };
 
@@ -67,6 +67,7 @@ const NewCampaign = z.object({
   name: z.string().trim().min(1).max(120), channel: Channel,
   subject: z.string().trim().max(400).nullable(), body: z.string().trim().min(1).max(5000),
   audience: Audience, expected: z.number().int().min(1),
+  scheduledAt: z.string().datetime().nullable().optional(),
 });
 export type CampaignProgress = { id: string; total: number; sent: number; failed: number; pending: number; done: boolean; note?: string | null } | { error: string };
 
@@ -85,15 +86,25 @@ export async function createCampaign(input: z.infer<typeof NewCampaign>): Promis
   if (error || !recipients.length) return { error: "Nobody in that audience can receive this." };
   // The person confirmed a specific number. If the audience moved since, make them look again.
   if (recipients.length !== c.expected) return { error: `The audience changed to ${recipients.length} contacts. Check it and confirm again.` };
+  let when: string | null = null;
+  if (c.scheduledAt) {
+    const at = new Date(c.scheduledAt).getTime();
+    if (at < Date.now() + 60_000) return { error: "Pick a time at least a minute from now, or leave it blank to send now." };
+    if (at > Date.now() + 90 * 86400_000) return { error: "Campaigns can be scheduled up to 90 days ahead." };
+    when = new Date(at).toISOString();
+  }
+  // Created as 'scheduled' so the background sender ignores it until every recipient row exists.
   const { data: camp, error: e2 } = await t.sb.from("crm_campaigns").insert({
-    ...t.base, name: c.name, channel: c.channel, subject: c.channel === "email" ? c.subject : null, body: c.body,
+    ...t.base, status: "scheduled", scheduled_at: when ?? new Date().toISOString(), name: c.name, channel: c.channel, subject: c.channel === "email" ? c.subject : null, body: c.body,
     audience: c.audience, total: recipients.length, author_id: t.ctx.userId,
   }).select("id").single();
   if (e2 || !camp) return { error: "Could not create the campaign." };
   const { error: e3 } = await t.sb.from("crm_campaign_sends").insert(recipients.map((contact_id) => ({ ...t.base, campaign_id: camp.id, contact_id })));
   if (e3) { await t.sb.from("crm_campaigns").update({ status: "stopped", total: 0 }).eq("id", camp.id); return { error: "Could not build the recipient list. Nothing was sent." }; }
+  // Sending now: start it. Scheduled: the background sender starts it at that time.
+  if (!when) await t.sb.from("crm_campaigns").update({ status: "sending" }).eq("id", camp.id).eq("status", "scheduled");
   revalidatePath("/studio");
-  return { id: camp.id, total: recipients.length, sent: 0, failed: 0, pending: recipients.length, done: false, note: null };
+  return { id: camp.id, total: recipients.length, sent: 0, failed: 0, pending: recipients.length, done: false, note: when ? "scheduled" : null };
 }
 
 /** Counts for a campaign, for the progress bar. Read only. */
@@ -123,8 +134,8 @@ export async function campaignStep(id: string): Promise<CampaignProgress> {
 export async function stopCampaign(id: string): Promise<CampaignProgress> {
   const t = await team();
   if (!t || !z.string().uuid().safeParse(id).success) return { error: "Your access is read-only." };
-  const { data: camp } = await t.sb.from("crm_campaigns").update({ status: "stopped" }).eq("id", id).eq("location_id", t.loc).eq("status", "sending").select("id, total").maybeSingle();
-  if (!camp) return { error: "That campaign is not running." };
+  const { data: camp } = await t.sb.from("crm_campaigns").update({ status: "stopped" }).eq("id", id).eq("location_id", t.loc).in("status", ["sending", "scheduled"]).select("id, total").maybeSingle();
+  if (!camp) return { error: "That campaign is not running or scheduled." };
   await t.sb.from("crm_campaign_sends").update({ status: "skipped" }).eq("campaign_id", id).eq("status", "pending");
   const c = await tally(t.sb, id);
   await t.sb.from("crm_campaigns").update({ sent: c.sent, failed: c.failed }).eq("id", id);

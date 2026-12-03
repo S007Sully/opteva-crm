@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { smsKeyword } from "@/lib/optout";
 
 /**
  * GHL -> CRM sync. Point a GHL webhook (or workflow "Webhook" action) at
@@ -59,8 +60,12 @@ export async function POST(req: NextRequest) {
   } else if (type === "InboundMessage" || type === "OutboundMessage") {
     const mt = String(b.messageType ?? "").toUpperCase();
     const kind = mt.includes("EMAIL") ? "email" : mt.includes("CALL") ? "call" : "sms";
+    const cid = await contactId(b.contactId);
+    // A texted STOP (or START) changes whether this person can be texted again.
+    const word = type === "InboundMessage" && kind === "sms" ? smsKeyword(b.body) : null;
+    if (word && cid) await db.from("crm_contacts").update({ sms_opt_out: word === "stop" }).eq("id", cid);
     await db.from("crm_activities").upsert({
-      ...base, ghl_message_id: b.messageId ?? b.id, contact_id: await contactId(b.contactId), kind,
+      ...base, ghl_message_id: b.messageId ?? b.id, contact_id: cid, kind,
       direction: type === "InboundMessage" ? "inbound" : "outbound",
       body: b.body ?? b.subject ?? (kind === "call" ? `Call ${b.status ?? ""}`.trim() : ""),
       created_at: b.dateAdded ?? new Date().toISOString(),

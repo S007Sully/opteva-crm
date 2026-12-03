@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ghl, V_CONVERSATIONS } from "./ghl";
 
-export type Delivery = { ok: true } | { ok: false; error: string };
+export type Delivery = { ok: true } | { ok: false; error: string; skip?: boolean };
 
 /** {{first_name}} is the one merge field. Falls back to "there". */
 export const personalize = (text: string, firstName: string | null | undefined) =>
@@ -16,8 +16,10 @@ export async function deliver(a: {
   contactId: string; channel: "sms" | "email"; subject: string | null; body: string;
 }): Promise<Delivery> {
   const { sb, loc, base, contactId, channel } = a;
-  const { data: c } = await sb.from("crm_contacts").select("ghl_contact_id, first_name, email, phone").eq("id", contactId).eq("location_id", loc).maybeSingle();
+  const { data: c } = await sb.from("crm_contacts").select("ghl_contact_id, first_name, email, phone, sms_opt_out, email_opt_out").eq("id", contactId).eq("location_id", loc).maybeSingle();
   if (!c?.ghl_contact_id) return { ok: false, error: "This contact is not linked to GHL yet, so there is nowhere to send from." };
+  if (channel === "sms" && c.sms_opt_out) return { ok: false, skip: true, error: "Opted out of texts. They replied STOP." };
+  if (channel === "email" && c.email_opt_out) return { ok: false, skip: true, error: "Opted out of emails." };
   if (channel === "sms" && !c.phone) return { ok: false, error: "This contact has no phone number." };
   if (channel === "email" && !c.email) return { ok: false, error: "This contact has no email address." };
   const body = personalize(a.body, c.first_name);
@@ -62,7 +64,7 @@ export async function sendPending(a: {
       .eq("campaign_id", c.id).eq("contact_id", row.contact_id).eq("status", "pending").select("contact_id");
     if (!claimed?.length) continue;
     const r = await deliver({ sb, loc: c.location_id, base: { agency_id: c.agency_id, location_id: c.location_id }, userId: c.author_id, contactId: row.contact_id, channel: c.channel, subject: c.subject, body: c.body });
-    await sb.from("crm_campaign_sends").update(r.ok ? { status: "sent", sent_at: new Date().toISOString() } : { status: "failed", error: r.error.slice(0, 300) })
+    await sb.from("crm_campaign_sends").update(r.ok ? { status: "sent", sent_at: new Date().toISOString() } : { status: r.skip ? "skipped" : "failed", error: r.error.slice(0, 300) })
       .eq("campaign_id", c.id).eq("contact_id", row.contact_id);
     done++;
   }

@@ -30,6 +30,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
           <p style={{ margin: 0 }}><Link href="/contacts" className="muted">Contacts</Link> /</p>
           <h1>{fullName(c)}</h1>
           <p>{[c.company, c.email, c.phone].filter(Boolean).join(" · ") || "No contact details yet"}</p>
+          {(c.sms_opt_out || c.email_opt_out) && <p><span className="pill overdue">{c.sms_opt_out && c.email_opt_out ? "Opted out of texts and emails" : c.sms_opt_out ? "Opted out of texts (replied STOP)" : "Opted out of emails"}</span></p>}
         </div>
         <div className="row">
           {ctx.canWrite ? ["lead", "active", "customer", "lost"].map((s) => (

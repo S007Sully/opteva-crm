@@ -10,6 +10,8 @@ import { supabaseAdmin } from "./supabase/server";
 export async function runDueCampaigns(budgetMs = 50_000) {
   const sb = supabaseAdmin();
   const deadline = Date.now() + budgetMs;
+  // Start anything whose scheduled time has come. A single update, so two runners cannot both start it.
+  await sb.from("crm_campaigns").update({ status: "sending" }).eq("status", "scheduled").lte("scheduled_at", new Date().toISOString());
   const { data: camps } = await sb.from("crm_campaigns")
     .select("id, agency_id, location_id, channel, subject, body, author_id").eq("status", "sending").order("created_at").limit(10);
   const report: { id: string; sent: number; paused?: string }[] = [];
