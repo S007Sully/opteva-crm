@@ -3,6 +3,8 @@ import { ghlStatus } from "@/lib/ghl";
 import { supabaseAdmin, supabaseServer } from "@/lib/supabase/server";
 import { SyncPipeline } from "@/components/SyncPipeline";
 import { Backfill } from "@/components/Backfill";
+import { FieldDefs } from "@/components/FieldDefs";
+import type { FieldDef } from "@/lib/fields";
 
 // The import runs one page of GHL data per request; allow headroom for a slow page.
 export const maxDuration = 60;
@@ -16,9 +18,10 @@ export default async function Settings() {
   if (!ctx.canWrite) return <div className="card empty"><strong>Settings are for the team.</strong>Ask your opteva contact if something needs changing.</div>;
   const loc = ctx.current!.id;
   const sb = await supabaseServer();
-  const [status, stages] = await Promise.all([
+  const [status, stages, defs] = await Promise.all([
     ghlStatus(loc),
     sb.from("crm_stages").select("id, name, ghl_stage_id").eq("location_id", loc).order("position"),
+    sb.from("crm_field_defs").select("id, key, label, type, options").eq("location_id", loc).order("position"),
   ]);
   // integration_log is service-role only. ctx.current is already limited to locations this user can see.
   const log = status.state === "not_configured" ? [] : (await supabaseAdmin().from("integration_log")
@@ -49,6 +52,12 @@ export default async function Settings() {
           ))}
         </div>
         <SyncPipeline disabled={!ready} />
+      </div>
+
+      <div className="card">
+        <h2>Custom fields</h2>
+        <p className="muted" style={{ margin: "0 0 12px" }}>Track anything on a contact (offer, MRR, renewal date). They show on each contact page, in CSV exports, and the AI can see them. Kept in the CRM, not sent to GHL.</p>
+        <FieldDefs defs={(defs.data ?? []) as FieldDef[]} />
       </div>
 
       <div className="card">

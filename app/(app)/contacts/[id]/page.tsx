@@ -6,6 +6,8 @@ import { addNote, createDeal, createTask, setContactStatus } from "@/lib/actions
 import { kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
 import { AiBrief } from "@/components/AiBrief";
+import { CustomFields } from "@/components/CustomFields";
+import type { FieldDef } from "@/lib/fields";
 
 export const maxDuration = 60;
 
@@ -13,12 +15,13 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
   const { id } = await params;
   const ctx = await getContext();
   const sb = await supabaseServer();
-  const [{ data: c }, acts, deals, tasks, stages] = await Promise.all([
+  const [{ data: c }, acts, deals, tasks, stages, defs] = await Promise.all([
     sb.from("crm_contacts").select("*").eq("id", id).maybeSingle(),
     sb.from("crm_activities").select("id, kind, direction, body, created_at").eq("contact_id", id).order("created_at", { ascending: false }).limit(50),
     sb.from("crm_deals").select("id, title, value, status, crm_stages(name)").eq("contact_id", id).order("created_at", { ascending: false }),
     sb.from("crm_tasks").select("id, title, due_at, done").eq("contact_id", id).order("done").order("due_at"),
     sb.from("crm_stages").select("id, name").eq("location_id", ctx.current!.id).order("position"),
+    sb.from("crm_field_defs").select("id, key, label, type, options").eq("location_id", ctx.current!.id).order("position"),
   ]);
   if (!c) notFound();
   const path = `/contacts/${id}`;
@@ -67,6 +70,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
 
         <div className="grid" style={{ alignContent: "start" }}>
           <AiBrief contactId={id} />
+          <CustomFields contactId={id} defs={(defs.data ?? []) as FieldDef[]} values={(c.custom ?? {}) as Record<string, string | number>} canWrite={ctx.canWrite} />
           <div className="card">
             <h2>Deals</h2>
             <div className="list">

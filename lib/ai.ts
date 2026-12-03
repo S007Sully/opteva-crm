@@ -57,10 +57,12 @@ async function contactDossier(contactId: string) {
     sb.from("crm_tasks").select("title, due_at, done").eq("contact_id", contactId).order("due_at"),
   ]);
   if (!c) return null;
+  const defs = await sb.from("crm_field_defs").select("key, label").eq("location_id", c.location_id).order("position");
   const lines = [
     `CONTACT: ${fullName(c)}`,
     `Status: ${c.status}. Source: ${c.source ?? "unknown"}. Company: ${c.company ?? "none"}. Tags: ${(c.tags ?? []).join(", ") || "none"}.`,
     `Has email: ${c.email ? "yes" : "no"}. Has phone: ${c.phone ? "yes" : "no"}. Added: ${day(c.created_at)}. Last activity: ${day(c.last_activity_at)}.`,
+    ...((defs.data ?? []).filter((d) => (c.custom ?? {})[d.key] != null).map((d) => `${d.label}: ${(c.custom as Record<string, unknown>)[d.key]}`)),
     "", "DEALS:",
     ...((deals.data ?? []).map((d) => `- ${d.title}, $${Number(d.value)}, ${d.status}, stage ${(d.crm_stages as unknown as { name: string } | null)?.name ?? "none"}, created ${day(d.created_at)}`)),
     ...(deals.data?.length ? [] : ["(none)"]),

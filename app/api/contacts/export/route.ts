@@ -17,12 +17,14 @@ export async function GET() {
   const ctx = await getContext();
   if (!ctx.current || !ctx.canWrite) return NextResponse.json({ error: "Your access is read-only." }, { status: 403 });
   const sb = await supabaseServer();
+  const { data: defs } = await sb.from("crm_field_defs").select("key, label").eq("location_id", ctx.current.id).order("position");
   const cols = ["first_name", "last_name", "email", "phone", "company", "source", "status", "tags", "sms_opt_out", "email_opt_out", "created_at", "last_activity_at"];
-  const lines = [cols.join(",")];
+  const custom = defs ?? [];
+  const lines = [[...cols, ...custom.map((d) => d.label)].map(cell).join(",")];
   for (let from = 0; from < 50_000; from += 1000) {
-    const { data, error } = await sb.from("crm_contacts").select(cols.join(",")).eq("location_id", ctx.current.id).order("created_at").range(from, from + 999);
+    const { data, error } = await sb.from("crm_contacts").select([...cols, "custom"].join(",")).eq("location_id", ctx.current.id).order("created_at").range(from, from + 999);
     if (error) return NextResponse.json({ error: "Could not export contacts." }, { status: 500 });
-    for (const r of (data ?? []) as unknown as Record<string, unknown>[]) lines.push(cols.map((c) => cell(r[c])).join(","));
+    for (const r of (data ?? []) as unknown as Record<string, unknown>[]) lines.push([...cols.map((c) => cell(r[c])), ...custom.map((d) => cell((r.custom as Record<string, unknown> | null)?.[d.key]))].join(","));
     if ((data?.length ?? 0) < 1000) break;
   }
   const name = ctx.current.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "contacts";
