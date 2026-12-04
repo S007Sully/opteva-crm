@@ -137,21 +137,45 @@ export async function createTask(form: FormData) {
       if (pushed.ok) ghlTaskId = pushed.data?.task?.id ?? null;
     }
   }
-  await sb.from("crm_tasks").insert({ ...base, title, contact_id: contactId, due_at: dueAt, assignee_id: ctx.userId, ghl_task_id: ghlTaskId });
+  let projectId = str(form, "project_id");
+  if (projectId && !(await sb.from("crm_projects").select("id").eq("id", projectId).eq("location_id", loc).maybeSingle()).data) projectId = null;
+  await sb.from("crm_tasks").insert({ ...base, title, contact_id: contactId, due_at: dueAt, assignee_id: ctx.userId, ghl_task_id: ghlTaskId, project_id: projectId });
   revalidatePath("/tasks");
   const back = str(form, "back");
   if (back) revalidatePath(back);
 }
 
 export async function toggleTask(id: string, done: boolean) {
-  const { sb, loc } = await scope();
-  const { data: t, error } = await sb.from("crm_tasks").update({ done }).eq("id", id).select("ghl_task_id, crm_contacts(ghl_contact_id)").maybeSingle();
+  return moveTask(id, done ? "done" : "todo");
+}
+
+/** Move a task between To do, Doing and Done. Done is mirrored to GHL. */
+export async function moveTask(id: string, status: "todo" | "doing" | "done") {
+  const { sb, loc, ctx } = await scope();
+  if (!ctx.canWrite || !["todo", "doing", "done"].includes(status)) return;
+  const done = status === "done";
+  const { data: t, error } = await sb.from("crm_tasks").update({ status, done, completed_at: done ? new Date().toISOString() : null })
+    .eq("id", id).eq("location_id", loc).select("ghl_task_id, crm_contacts(ghl_contact_id)").maybeSingle();
   const ghlContact = (t?.crm_contacts as unknown as { ghl_contact_id: string | null } | null)?.ghl_contact_id;
   if (!error && t?.ghl_task_id && ghlContact) {
     await ghl(loc, "PUT", `/contacts/${ghlContact}/tasks/${t.ghl_task_id}/completed`, { completed: done });
   }
   revalidatePath("/tasks");
   revalidatePath("/");
+}
+
+const PROJECT_COLORS = ["#197195", "#7c5cc4", "#d9772b", "#2e9a6a", "#c2477d", "#185c8d", "#b7791f", "#30a3aa"];
+
+export async function createProject(form: FormData) {
+  const { sb, base, ctx, loc } = await scope();
+  if (!ctx.canWrite) throw new Error("Read-only access");
+  const name = (str(form, "name") ?? "").slice(0, 60);
+  if (!name) return;
+  const { count } = await sb.from("crm_projects").select("id", { count: "exact", head: true }).eq("location_id", loc);
+  if ((count ?? 0) >= 20) return;
+  const { data } = await sb.from("crm_projects").upsert({ ...base, name, color: PROJECT_COLORS[(count ?? 0) % PROJECT_COLORS.length] }, { onConflict: "location_id,name", ignoreDuplicates: false }).select("id").maybeSingle();
+  revalidatePath("/tasks");
+  if (data?.id) redirect(`/tasks?p=${data.id}`);
 }
 
 export type SendState = null | { error?: string; sent?: boolean };
