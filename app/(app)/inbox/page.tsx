@@ -49,7 +49,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
         </div>
       )}
       {everyone.length && !list.length ? <div className="card empty"><strong>{g === "needs" ? "Nobody is waiting on you." : "Nothing here."}</strong>Pick another group above.</div> : list.length ? (
-        <div className="inbox">
+        <div className={`inbox ${sp.c ? "open" : "closed"}`}>
           <div className="card thread-list">
             {list.map((t) => (
               <Link key={t.contact.id} href={`/inbox?g=${g}&c=${t.contact.id}`} className="thread" aria-current={t.contact.id === activeId}>
@@ -61,7 +61,8 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
               </Link>
             ))}
           </div>
-          <div className="card">
+          <div className="card convo">
+            <Link href={`/inbox?g=${g}`} className="btn btn-ghost btn-sm only-mobile" style={{ marginBottom: 10 }}>← All conversations</Link>
             {active && <h2><Link href={`/contacts/${active.contact.id}`}>{fullName(active.contact)}</Link></h2>}
             <div className="messages">
               {messages.map((m) => (

@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import { IconBoard, IconChart, IconChat, IconCheck, IconGear, IconHome, IconPen, IconSpark, IconUsers } from "./Icons";
 
 // Five things you do every day. Everything else lives under More.
@@ -23,14 +24,18 @@ export function Nav() {
   const on = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
   const link = (i: (typeof main)[number]) => <Link key={i.href} href={i.href} aria-current={on(i.href) ? "page" : undefined}>{i.icon}{i.label}</Link>;
   const inMore = more.some((i) => on(i.href));
+  const [open, setOpen] = useState(false);
+  useEffect(() => { setOpen(false); }, [path]);
+  // On a computer the list stays open while you are on one of its pages. On a phone it is a pop-up, so it only opens when tapped.
   return (
     <nav className="nav" aria-label="Main">
       {main.map(link)}
-      {/* Keyed so it opens by itself on a More page and closes again when you leave. */}
-      <details className="nav-more" key={inMore ? "open" : "closed"} open={inMore}>
-        <summary>More</summary>
-        {more.map(link)}
-      </details>
+      <div className="nav-more">
+        <button type="button" className={`nav-more-btn ${inMore ? "here" : ""}`} aria-expanded={open || inMore} aria-controls="nav-more-list" onClick={() => setOpen((o) => !o)}>
+          <span className="dots" aria-hidden="true">⋯</span>More
+        </button>
+        <div id="nav-more-list" className={`nav-more-list ${open ? "open" : ""} ${inMore ? "pinned" : ""}`}>{more.map(link)}</div>
+      </div>
     </nav>
   );
 }

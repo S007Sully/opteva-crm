@@ -55,11 +55,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .nav a[aria-current="page"] { background: rgba(48, 198, 204, 0.16); color: #fff; box-shadow: inset 0 0 0 1px rgba(48,198,204,0.35); }
 .nav svg { width: 18px; height: 18px; flex: none; }
 .nav-more { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
-.nav-more summary { list-style: none; cursor: pointer; padding: 9px 10px; border-radius: var(--r-sm); color: rgba(255,255,255,0.6); font-weight: 500; font-size: 13px; }
-.nav-more summary::-webkit-details-marker { display: none; }
-.nav-more summary::after { content: " ▸"; }
-.nav-more[open] summary::after { content: " ▾"; }
-.nav-more summary:hover, .nav-more summary:focus-visible { background: rgba(255,255,255,0.08); color: #fff; outline: none; }
+.nav-more-btn { display: flex; align-items: center; gap: 10px; width: 100%; background: none; border: 0; cursor: pointer; text-align: left; padding: 9px 10px; border-radius: var(--r-sm); color: rgba(255,255,255,0.6); font-weight: 500; font-size: 13px; }
+.nav-more-btn:hover, .nav-more-btn:focus-visible { background: rgba(255,255,255,0.08); color: #fff; outline: none; }
+.nav-more-btn .dots { width: 18px; text-align: center; font-size: 18px; line-height: 14px; }
+.nav-more-list { display: none; flex-direction: column; gap: 2px; }
+.nav-more-list.open, .nav-more-list.pinned { display: flex; }
+.only-mobile { display: none; }
 .side .foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
 .side select { width: 100%; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: #fff; border-radius: var(--r-sm); padding: 8px; }
 .side select option { color: var(--ink); }
@@ -288,3 +289,37 @@ tbody tr:hover { background: #fafcfd; }
 .tmove:hover, .tmove:focus-visible { background: var(--aqua-soft); outline: none; }
 .tempty { text-align: center; color: var(--muted); border: 2px dashed #cfd8df; border-radius: 14px; padding: 14px; font-size: 14px; margin: 0; }
 @media (max-width: 860px) { .tboard { grid-template-columns: 1fr; } .tchips { margin-left: 0; } }
+
+/* Phones: a slim top bar, a tab bar at the bottom, and bigger things to tap. */
+@media (max-width: 760px) {
+  .side { position: sticky; top: 0; z-index: 30; flex-direction: row; align-items: center; height: auto; padding: 10px 14px; gap: 12px; }
+  .side .wordmark { font-size: 22px; }
+  .side .foot { margin: 0 0 0 auto; flex-direction: row; align-items: center; gap: 12px; }
+  .side .foot .who { display: none; }
+  .side select { width: auto; max-width: 150px; padding: 6px 8px; }
+  .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 35; flex-direction: row; gap: 0; overflow: visible; background: var(--navy); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); box-shadow: 0 -4px 16px rgba(24,43,99,0.18); }
+  .nav > a, .nav-more-btn { flex: 1; flex-direction: column; justify-content: center; align-items: center; gap: 3px; min-height: 54px; padding: 6px 2px; font-size: 11px; text-align: center; color: rgba(255,255,255,0.78); }
+  .nav > a svg { width: 22px; height: 22px; }
+  .nav > a[aria-current="page"], .nav-more-btn.here { background: rgba(48,198,204,0.2); color: #fff; box-shadow: none; }
+  .nav-more { flex: 1; margin: 0; display: flex; }
+  .nav-more-btn .dots { font-size: 24px; line-height: 20px; height: 22px; }
+  .nav-more-list.pinned:not(.open) { display: none; }
+  .nav-more-list.open { position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(70px + env(safe-area-inset-bottom)); background: var(--navy); border-radius: 16px; padding: 8px; box-shadow: 0 12px 32px rgba(24,43,99,0.4); }
+  .nav-more-list a { min-height: 48px; font-size: 16px; }
+  .main { padding: 16px 14px calc(150px + env(safe-area-inset-bottom)); gap: 16px; }
+  .head h1 { font-size: 22px; line-height: 28px; }
+  .input, .select, .textarea { font-size: 16px; padding: 11px 12px; }
+  .btn { padding: 11px 16px; }
+  .btn-sm { padding: 9px 13px; font-size: 14px; }
+  .check { width: 26px; height: 26px; }
+  .askai-fab { right: 12px; bottom: calc(72px + env(safe-area-inset-bottom)); }
+  .askai-panel { right: 8px; bottom: calc(128px + env(safe-area-inset-bottom)); max-height: calc(100vh - 200px); }
+  .only-mobile { display: inline-flex; }
+  .inbox { min-height: 0; }
+  .inbox.closed .convo, .inbox.open .thread-list { display: none; }
+  .thread-list { max-height: none; }
+  .thread { min-height: 56px; }
+  .focus { grid-template-columns: minmax(0, 1fr); }
+  .studio { grid-template-columns: minmax(0, 1fr); }
+  .thero { gap: 14px; }
+}
