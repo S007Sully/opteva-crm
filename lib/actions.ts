@@ -183,3 +183,37 @@ export async function syncPipeline(_: SyncState, form: FormData): Promise<SyncSt
   revalidatePath("/pipeline"); revalidatePath("/settings"); revalidatePath("/");
   return { ok: `Synced “${r.name}”: ${r.mapped} matched, ${r.created} added.` };
 }
+
+const cleanTag = (t: string) => t.replace(/[,\n\r]/g, " ").replace(/\s+/g, " ").trim().slice(0, 50);
+
+/** Add or remove one tag on a contact. The CRM is updated first, then GHL; a failed push is logged, never blocking. */
+export async function changeTag(contactId: string, tag: string, mode: "add" | "remove"): Promise<{ tags: string[] } | { error: string }> {
+  const { sb, ctx, loc } = await scope();
+  if (!ctx.canWrite) return { error: "Your access is read-only." };
+  const t = cleanTag(String(tag ?? ""));
+  if (!t) return { error: "Type a tag first." };
+  const { data: c } = await sb.from("crm_contacts").select("tags, ghl_contact_id").eq("id", contactId).eq("location_id", loc).maybeSingle();
+  if (!c) return { error: "Contact not found." };
+  const cur: string[] = c.tags ?? [];
+  const has = cur.some((x) => x.toLowerCase() === t.toLowerCase());
+  if (mode === "add" && !has && cur.length >= 30) return { error: "A contact can have up to 30 tags." };
+  const next = mode === "add" ? (has ? cur : [...cur, t]) : cur.filter((x) => x.toLowerCase() !== t.toLowerCase());
+  if (mode === "remove" && !has) return { tags: cur };
+  const { error } = await sb.from("crm_contacts").update({ tags: next }).eq("id", contactId).eq("location_id", loc);
+  if (error) return { error: "Could not save the tag." };
+  if (c.ghl_contact_id) {
+    const tagName = mode === "remove" ? (cur.find((x) => x.toLowerCase() === t.toLowerCase()) ?? t) : t;
+    await ghl(loc, mode === "add" ? "POST" : "DELETE", `/contacts/${c.ghl_contact_id}/tags`, { tags: [tagName] });
+  }
+  revalidatePath(`/contacts/${contactId}`); revalidatePath("/contacts");
+  return { tags: next };
+}
+
+/** Tags already used in this business, for suggestions. */
+export async function knownTags(): Promise<string[]> {
+  const { sb, loc } = await scope();
+  const { data } = await sb.from("crm_contacts").select("tags").eq("location_id", loc).not("tags", "eq", "{}").limit(1000);
+  const counts = new Map<string, number>();
+  for (const r of data ?? []) for (const t of (r.tags ?? []) as string[]) counts.set(t, (counts.get(t) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([t]) => t);
+}

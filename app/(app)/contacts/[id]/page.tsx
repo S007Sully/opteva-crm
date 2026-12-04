@@ -2,7 +2,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ago, fullName, getContext, money } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
-import { addNote, createDeal, createTask, setContactStatus } from "@/lib/actions";
+import { addNote, createDeal, createTask, knownTags, setContactStatus } from "@/lib/actions";
+import { TagEditor } from "@/components/TagEditor";
 import { kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
 import { AiBrief } from "@/components/AiBrief";
@@ -24,6 +25,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
     sb.from("crm_field_defs").select("id, key, label, type, options").eq("location_id", ctx.current!.id).order("position"),
   ]);
   if (!c) notFound();
+  const suggestions = ctx.canWrite ? await knownTags() : [];
   const path = `/contacts/${id}`;
 
   return (
@@ -117,7 +119,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
           <div className="card">
             <h2>Details</h2>
             <p className="small muted" style={{ margin: "0 0 8px" }}>Source: {c.source ?? "Unknown"} · Added {ago(c.created_at)}</p>
-            {(c.tags ?? []).map((t: string) => <span className="tag" key={t}>{t}</span>)}
+            <TagEditor contactId={id} initial={c.tags ?? []} suggestions={suggestions} canWrite={ctx.canWrite} />
           </div>
         </div>
       </div>
