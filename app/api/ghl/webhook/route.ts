@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { smsKeyword } from "@/lib/optout";
 
@@ -8,8 +8,51 @@ import { smsKeyword } from "@/lib/optout";
  *   /api/ghl/webhook?secret=<GHL_WEBHOOK_SECRET>
  * Handles: ContactCreate/Update, OpportunityCreate/Update/StageUpdate, InboundMessage/OutboundMessage.
  * Every write is an upsert keyed on the GHL id, so replays are safe.
+ *
+ * Two payload shapes are accepted:
+ *  - app events, which carry `type` and `locationId` at the top level
+ *  - a workflow "Custom Webhook" action, which sends snake_case contact fields, `location.id`
+ *    and optional `customData`. Those are translated by fromWorkflow() below.
  */
 type Body = Record<string, any>;
+
+const str = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : String(v));
+
+/** Translate a workflow webhook into the app-event shape. Custom data wins over standard fields. */
+function fromWorkflow(b: Body): Body {
+  const cd: Body = b.customData ?? b.custom_data ?? {};
+  const msg: Body = typeof b.message === "object" && b.message ? b.message : {};
+  const contactId = str(cd.contact_id) ?? str(b.contact_id);
+  const oppName = str(cd.opportunity_name) ?? str(b.opportunity_name);
+  const msgBody = str(cd.body) ?? str(msg.body);
+  const type = str(cd.type) ?? (oppName ? "OpportunityUpdate" : msgBody ? "InboundMessage" : "ContactUpdate");
+  const rawTags = cd.tags ?? b.tags;
+  const tags = Array.isArray(rawTags) ? rawTags.map(String)
+    : typeof rawTags === "string" ? rawTags.split(",").map((t) => t.trim()).filter(Boolean) : undefined;
+  const contact = {
+    contactId, firstName: str(b.first_name), lastName: str(b.last_name), email: str(b.email), phone: str(b.phone),
+    companyName: str(b.company_name), source: str(b.contact_source), tags,
+  };
+  const out: Body = { type, locationId: b.location?.id ?? b.location_id ?? cd.location_id, workflow: true, contact };
+  if (type.startsWith("Opportunity")) {
+    Object.assign(out, {
+      id: str(cd.opportunity_id) ?? str(b.opportunity_id) ?? (b.opportunity_name ? str(b.id) : undefined),
+      name: oppName, monetaryValue: cd.value ?? b.lead_value, status: str(cd.status) ?? str(b.status), contactId,
+      pipelineStageId: str(cd.stage_id) ?? str(b.pipeline_stage_id),
+      stageName: str(cd.stage_name) ?? str(b.pipleline_stage) ?? str(b.pipeline_stage),
+    });
+  } else if (type === "InboundMessage" || type === "OutboundMessage") {
+    const t = String(cd.channel ?? msg.type ?? "").toUpperCase();
+    const messageType = t.includes("EMAIL") || t === "3" ? "EMAIL" : t.includes("CALL") || t === "1" ? "CALL" : "SMS";
+    // Workflows send no message id, so build a stable one: the same reply inside the same minute is one message.
+    const minute = new Date().toISOString().slice(0, 16);
+    const messageId = str(cd.message_id) ?? "wf:" + createHash("sha1").update(`${contactId}|${msgBody ?? ""}|${minute}`).digest("hex").slice(0, 24);
+    Object.assign(out, { contactId, body: msgBody, messageType, messageId });
+  } else {
+    Object.assign(out, { id: contactId, ...contact });
+  }
+  return out;
+}
 
 function authorised(req: NextRequest) {
   const want = process.env.GHL_WEBHOOK_SECRET;
@@ -20,7 +63,8 @@ function authorised(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   if (!authorised(req)) return NextResponse.json({ error: "unauthorised" }, { status: 401 });
-  const b: Body = await req.json().catch(() => ({}));
+  const raw: Body = await req.json().catch(() => ({}));
+  const b: Body = raw.type && raw.locationId ? raw : fromWorkflow(raw);
   const ghlLocation = b.locationId ?? b.location?.id;
   if (!ghlLocation) return NextResponse.json({ error: "missing locationId" }, { status: 400 });
 
@@ -36,21 +80,37 @@ export async function POST(req: NextRequest) {
     return data?.id ?? null;
   };
 
+  // A workflow payload always carries the contact's details, so keep the contact fresh on every event.
+  const wc: Body | undefined = b.workflow ? b.contact : undefined;
+  if (wc?.contactId && !type.startsWith("Contact")) {
+    const fields: Body = { first_name: wc.firstName, last_name: wc.lastName, email: wc.email, phone: wc.phone, company: wc.companyName, source: wc.source, tags: wc.tags };
+    for (const k of Object.keys(fields)) if (fields[k] === undefined) delete fields[k];
+    await db.from("crm_contacts").upsert({ ...base, ghl_contact_id: wc.contactId, ...fields }, { onConflict: "location_id,ghl_contact_id" });
+  }
+
   if (type.startsWith("Contact")) {
+    if (!b.id) return NextResponse.json({ error: "missing contact id" }, { status: 400 });
     if (type === "ContactDelete") {
       await db.from("crm_contacts").delete().eq("location_id", loc.id).eq("ghl_contact_id", b.id);
     } else {
       await db.from("crm_contacts").upsert({
         ...base, ghl_contact_id: b.id, first_name: b.firstName ?? null, last_name: b.lastName ?? null,
         email: b.email ?? null, phone: b.phone ?? null, company: b.companyName ?? null,
-        source: b.source ?? null, tags: Array.isArray(b.tags) ? b.tags : [],
+        source: b.source ?? null,
+        // A workflow that sends no tags must not wipe the ones already on the contact.
+        ...(Array.isArray(b.tags) ? { tags: b.tags } : b.workflow ? {} : { tags: [] }),
       }, { onConflict: "location_id,ghl_contact_id" });
     }
   } else if (type.startsWith("Opportunity")) {
+    if (!b.id) return NextResponse.json({ error: "missing opportunity id: add custom data opportunity_id" }, { status: 400 });
     let stageId: string | null = null;
     if (b.pipelineStageId) {
       const { data: st } = await db.from("crm_stages").select("id").eq("location_id", loc.id).eq("ghl_stage_id", b.pipelineStageId).maybeSingle();
       stageId = st?.id ?? null;
+    }
+    if (!stageId && b.stageName) {
+      const { data: st } = await db.from("crm_stages").select("id").eq("location_id", loc.id).ilike("name", String(b.stageName).replace(/[%_]/g, "")).limit(1);
+      stageId = st?.[0]?.id ?? null;
     }
     const status = b.status === "won" ? "won" : b.status === "lost" || b.status === "abandoned" ? "lost" : "open";
     await db.from("crm_deals").upsert({
