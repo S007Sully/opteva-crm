@@ -292,12 +292,12 @@ tbody tr:hover { background: #fafcfd; }
 
 /* Phones: a slim top bar, a tab bar at the bottom, and bigger things to tap. */
 @media (max-width: 760px) {
-  .side { position: sticky; top: 0; z-index: 30; flex-direction: row; align-items: center; height: auto; padding: 10px 14px; gap: 12px; }
+  .side { position: sticky; top: 0; z-index: 45; flex-direction: row; align-items: center; height: auto; padding: 10px 14px; gap: 12px; }
   .side .wordmark { font-size: 22px; }
   .side .foot { margin: 0 0 0 auto; flex-direction: row; align-items: center; gap: 12px; }
   .side .foot .who { display: none; }
   .side select { width: auto; max-width: 150px; padding: 6px 8px; }
-  .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 35; flex-direction: row; gap: 0; overflow: visible; background: var(--navy); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); box-shadow: 0 -4px 16px rgba(24,43,99,0.18); }
+  .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 45; flex-direction: row; gap: 0; overflow: visible; background: var(--navy); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); box-shadow: 0 -4px 16px rgba(24,43,99,0.18); }
   .nav > a, .nav-more-btn { flex: 1; flex-direction: column; justify-content: center; align-items: center; gap: 3px; min-height: 54px; padding: 6px 2px; font-size: 11px; text-align: center; color: rgba(255,255,255,0.78); }
   .nav > a svg { width: 22px; height: 22px; }
   .nav > a[aria-current="page"], .nav-more-btn.here { background: rgba(48,198,204,0.2); color: #fff; box-shadow: none; }
