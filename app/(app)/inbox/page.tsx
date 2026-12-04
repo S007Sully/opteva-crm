@@ -8,7 +8,7 @@ export const maxDuration = 60;
 
 type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null };
 
-export default async function Inbox({ searchParams }: { searchParams: Promise<{ c?: string }> }) {
+export default async function Inbox({ searchParams }: { searchParams: Promise<{ c?: string; g?: string }> }) {
   const sp = await searchParams;
   const ctx = await getContext();
   const sb = await supabaseServer();
@@ -20,9 +20,18 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
     const c = m.crm_contacts as unknown as C | null;
     if (c && !threads.has(c.id)) threads.set(c.id, { contact: c, last: m });
   }
-  const list = [...threads.values()];
+  const everyone = [...threads.values()];
+  // Groups by who spoke last. Quiet after three days means "no response yet".
+  const QUIET = 3 * 86400_000;
+  const groupOf = (t: (typeof everyone)[number]) =>
+    t.last.direction === "inbound" ? "needs" : Date.now() - new Date(t.last.created_at).getTime() > QUIET ? "quiet" : "waiting";
+  const counts = { needs: 0, waiting: 0, quiet: 0 };
+  for (const t of everyone) counts[groupOf(t) as keyof typeof counts]++;
+  const tabs = [["needs", "Needs reply"], ["waiting", "Waiting on them"], ["quiet", "No response yet"], ["all", "All"]] as const;
+  const g = tabs.some(([k]) => k === sp.g) ? sp.g! : counts.needs ? "needs" : "all";
+  const list = g === "all" ? everyone : everyone.filter((t) => groupOf(t) === g);
   const activeId = sp.c ?? list[0]?.contact.id;
-  const active = list.find((t) => t.contact.id === activeId);
+  const active = everyone.find((t) => t.contact.id === activeId);
   const messages = all.filter((m) => m.contact_id === activeId).reverse();
   const status = ctx.canWrite ? await ghlStatus(ctx.current!.id) : null;
 
@@ -30,11 +39,20 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
     <>
       <div className="head"><div><h1>Inbox</h1><p>Texts, emails and calls across every contact</p></div></div>
       {status && status.state !== "ready" && <div className="banner"><span><strong>Replies are off for this business.</strong> {status.detail}</span></div>}
-      {list.length ? (
+      {everyone.length > 0 && (
+        <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }} role="tablist" aria-label="Conversation groups">
+          {tabs.map(([k, label]) => (
+            <Link key={k} href={`/inbox?g=${k}`} role="tab" aria-selected={g === k} className={`btn btn-sm ${g === k ? "btn-primary" : "btn-ghost"}`}>
+              {label}{k !== "all" ? ` ${counts[k]}` : ""}
+            </Link>
+          ))}
+        </div>
+      )}
+      {everyone.length && !list.length ? <div className="card empty"><strong>{g === "needs" ? "Nobody is waiting on you." : "Nothing here."}</strong>Pick another group above.</div> : list.length ? (
         <div className="inbox">
           <div className="card thread-list">
             {list.map((t) => (
-              <Link key={t.contact.id} href={`/inbox?c=${t.contact.id}`} className="thread" aria-current={t.contact.id === activeId}>
+              <Link key={t.contact.id} href={`/inbox?g=${g}&c=${t.contact.id}`} className="thread" aria-current={t.contact.id === activeId}>
                 <span className="avatar">{fullName(t.contact).slice(0, 2).toUpperCase()}</span>
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <strong style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>{fullName(t.contact)}<span className="muted small" style={{ fontWeight: 400 }}>{ago(t.last.created_at)}</span></strong>
