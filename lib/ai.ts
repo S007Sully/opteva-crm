@@ -53,7 +53,7 @@ async function contactDossier(contactId: string) {
   const [{ data: c }, acts, deals, tasks] = await Promise.all([
     sb.from("crm_contacts").select("*").eq("id", contactId).maybeSingle(),
     sb.from("crm_activities").select("kind, direction, body, created_at").eq("contact_id", contactId).order("created_at", { ascending: false }).limit(60),
-    sb.from("crm_deals").select("title, value, status, created_at, crm_stages(name)").eq("contact_id", contactId),
+    sb.from("crm_deals").select("title, value, status, created_at, crm_stages(name, pipeline_name)").eq("contact_id", contactId),
     sb.from("crm_tasks").select("title, due_at, done").eq("contact_id", contactId).order("due_at"),
   ]);
   if (!c) return null;
@@ -64,7 +64,7 @@ async function contactDossier(contactId: string) {
     `Has email: ${c.email ? "yes" : "no"}. Has phone: ${c.phone ? "yes" : "no"}. Added: ${day(c.created_at)}. Last activity: ${day(c.last_activity_at)}.`,
     ...((defs.data ?? []).filter((d) => (c.custom ?? {})[d.key] != null).map((d) => `${d.label}: ${(c.custom as Record<string, unknown>)[d.key]}`)),
     "", "DEALS:",
-    ...((deals.data ?? []).map((d) => `- ${d.title}, $${Number(d.value)}, ${d.status}, stage ${(d.crm_stages as unknown as { name: string } | null)?.name ?? "none"}, created ${day(d.created_at)}`)),
+    ...((deals.data ?? []).map((d) => `- ${d.title}, $${Number(d.value)}, ${d.status}, stage ${(() => { const st = d.crm_stages as unknown as { name: string; pipeline_name: string | null } | null; return st ? (st.pipeline_name ? `${st.pipeline_name} · ${st.name}` : st.name) : "none"; })()}, created ${day(d.created_at)}`)),
     ...(deals.data?.length ? [] : ["(none)"]),
     "", "TASKS:",
     ...((tasks.data ?? []).map((t) => `- ${t.title}, due ${day(t.due_at)}, ${t.done ? "done" : "open"}`)),
@@ -173,7 +173,7 @@ export async function aiAsk(history: ChatTurn[], focus?: { contactId?: string | 
   const loc = ctx.current.id;
   const sb = await supabaseServer();
   const [stages, deals, tasks, acts, contacts, total] = await Promise.all([
-    sb.from("crm_stages").select("id, name").eq("location_id", loc).order("position"),
+    sb.from("crm_stages").select("id, name, pipeline_name").eq("location_id", loc).order("pipeline_position").order("position"),
     sb.from("crm_deals").select("id, title, value, status, stage_id, created_at, updated_at, crm_contacts(first_name, last_name, email)").eq("location_id", loc).order("updated_at", { ascending: false }).limit(300),
     sb.from("crm_tasks").select("id, title, due_at, done, crm_contacts(first_name, last_name, email)").eq("location_id", loc).eq("done", false).order("due_at").limit(150),
     sb.from("crm_activities").select("kind, direction, body, created_at, crm_contacts(first_name, last_name, email)").eq("location_id", loc).order("created_at", { ascending: false }).limit(80),
@@ -182,7 +182,7 @@ export async function aiAsk(history: ChatTurn[], focus?: { contactId?: string | 
   ]);
   type P = { first_name: string | null; last_name: string | null; email: string | null } | null;
   const who = (p: unknown) => (p ? fullName(p as NonNullable<P>) : "no contact");
-  const stageName = new Map((stages.data ?? []).map((s) => [s.id as string, s.name as string]));
+  const stageName = new Map((stages.data ?? []).map((s) => [s.id as string, (s.pipeline_name ? `${s.pipeline_name} · ${s.name}` : s.name) as string]));
   const contactName = new Map((contacts.data ?? []).map((c) => [c.id as string, fullName(c)]));
   const dealTitle = new Map((deals.data ?? []).map((d) => [d.id as string, d.title as string]));
   const taskTitle = new Map((tasks.data ?? []).map((t) => [t.id as string, t.title as string]));
@@ -200,7 +200,7 @@ export async function aiAsk(history: ChatTurn[], focus?: { contactId?: string | 
     `BUSINESS: ${ctx.current.name}`,
     `TOTAL CONTACTS: ${total.count ?? "unknown"} (the ${contacts.data?.length ?? 0} most recently active are listed below)`,
     "", "PIPELINE STAGES IN ORDER:",
-    ...((stages.data ?? []).map((s) => `- ${s.name} | id ${s.id}`)),
+    ...((stages.data ?? []).map((s) => `- ${s.pipeline_name ? `${s.pipeline_name} · ` : ""}${s.name} | id ${s.id}`)),
     "", `DEALS (${deals.data?.length ?? 0}, most recently updated first):`,
     ...((deals.data ?? []).map((d) => `- ${d.title} | $${Number(d.value)} | ${d.status} | stage ${stageName.get(d.stage_id) ?? "none"} | ${who(d.crm_contacts)} | created ${day(d.created_at)} | updated ${day(d.updated_at)} | id ${d.id}`)),
     "", `OPEN TASKS (${tasks.data?.length ?? 0}):`,

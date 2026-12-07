@@ -2,12 +2,12 @@
 import { revalidatePath } from "next/cache";
 import { getContext } from "./context";
 import { ghl, V_CONVERSATIONS } from "./ghl";
-import { mapPipeline } from "./pipeline";
+import { syncPipelines } from "./pipeline";
 import { supabaseAdmin, supabaseServer } from "./supabase/server";
 
 /**
- * One-off import of what already exists in GHL: contacts, then the linked pipeline's
- * opportunities, then recent conversations. It runs one page per call so no request
+ * One-off import of what already exists in GHL: contacts, then the opportunities in
+ * every pipeline, then recent conversations. It runs one page per call so no request
  * runs long; the browser keeps calling with the returned cursor until `done`.
  * Every write is an upsert on the GHL id, so it is safe to stop, resume or run again.
  */
@@ -44,9 +44,9 @@ export async function backfillStep(prev: BackfillCursor | null): Promise<Backfil
   };
 
   if (cursor.phase === "stages") {
-    const r = await mapPipeline(await supabaseServer(), loc, base);
+    const r = await syncPipelines(await supabaseServer(), loc, base);
     if ("error" in r) return fail(r.error);
-    return { cursor: { ...cursor, phase: "contacts", pipelineId: r.id }, done: false, note: `Pipeline “${r.name}” linked.` };
+    return { cursor: { ...cursor, phase: "contacts" }, done: false, note: `${r.names.length === 1 ? "Pipeline" : "Pipelines"} linked: ${r.names.join(", ")}.` };
   }
 
   if (cursor.phase === "contacts") {
@@ -70,7 +70,7 @@ export async function backfillStep(prev: BackfillCursor | null): Promise<Backfil
   }
 
   if (cursor.phase === "deals") {
-    const res = await ghl(loc, "GET", (locationId) => `/opportunities/search?${qs({ location_id: locationId, pipeline_id: cursor.pipelineId, limit: 100, startAfter: cursor.after, startAfterId: cursor.afterId })}`);
+    const res = await ghl(loc, "GET", (locationId) => `/opportunities/search?${qs({ location_id: locationId, limit: 100, startAfter: cursor.after, startAfterId: cursor.afterId })}`);
     if (!res.ok) return fail(`Deals: ${res.reason}`);
     const rows: any[] = res.data?.opportunities ?? [];
     if (rows.length) {

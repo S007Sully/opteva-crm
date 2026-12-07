@@ -5,7 +5,7 @@ import { getContext } from "./context";
 import { ghl } from "./ghl";
 import { deliver } from "./send";
 import { applyRules } from "./rules";
-import { mapPipeline } from "./pipeline";
+import { syncPipelines } from "./pipeline";
 import { supabaseServer } from "./supabase/server";
 
 /**
@@ -198,14 +198,15 @@ export async function sendMessage(contactId: string, _: SendState, form: FormDat
 
 export type SyncState = null | { error?: string; ok?: string };
 
-/** Pull the location's GHL pipeline and map its stages onto the board. Matches by GHL id, then by name. */
-export async function syncPipeline(_: SyncState, form: FormData): Promise<SyncState> {
+/** Pull every GHL pipeline and map its stages onto the CRM. Matches by GHL id, then by name. */
+export async function syncPipeline(_: SyncState, _form: FormData): Promise<SyncState> {
   const { sb, base, ctx, loc } = await scope();
   if (!ctx.canWrite) return { error: "Your access is read-only." };
-  const r = await mapPipeline(sb, loc, base, String(form.get("pipeline_id") ?? ""));
+  const r = await syncPipelines(sb, loc, base);
   if ("error" in r) return { error: r.error };
   revalidatePath("/pipeline"); revalidatePath("/settings"); revalidatePath("/");
-  return { ok: `Synced “${r.name}”: ${r.mapped} matched, ${r.created} added.` };
+  const which = r.names.length === 1 ? `“${r.names[0]}”` : `${r.names.length} pipelines (${r.names.join(", ")})`;
+  return { ok: `Synced ${which}: ${r.mapped} matched, ${r.created} added.` };
 }
 
 const cleanTag = (t: string) => t.replace(/[,\n\r]/g, " ").replace(/\s+/g, " ").trim().slice(0, 50);

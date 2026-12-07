@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ago, fullName, getContext, money } from "@/lib/context";
+import { multiPipeline, stageLabel } from "@/lib/pipeline";
 import { supabaseServer } from "@/lib/supabase/server";
 import { kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
@@ -15,7 +16,7 @@ export default async function Dashboard() {
 
   const [deals, stages, newLeads, tasks, activity] = await Promise.all([
     sb.from("crm_deals").select("value, status, stage_id").eq("location_id", loc),
-    sb.from("crm_stages").select("id, name, position, color").eq("location_id", loc).order("position"),
+    sb.from("crm_stages").select("id, name, position, color, ghl_pipeline_id, pipeline_name").eq("location_id", loc).order("pipeline_position").order("position"),
     sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc).gte("created_at", weekAgo),
     sb.from("crm_tasks").select("id, title, due_at, done, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).eq("done", false).lte("due_at", endOfToday.toISOString()).order("due_at").limit(6),
     sb.from("crm_activities").select("id, kind, body, created_at, direction, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).order("created_at", { ascending: false }).limit(8),
@@ -26,10 +27,11 @@ export default async function Dashboard() {
   const won = all.filter((d) => d.status === "won");
   const closed = won.length + all.filter((d) => d.status === "lost").length;
   const pipelineValue = open.reduce((s, d) => s + Number(d.value), 0);
+  const multi = multiPipeline(stages.data ?? []);
   const byStage = (stages.data ?? []).map((s) => {
     const ds = all.filter((d) => d.stage_id === s.id && d.status !== "lost");
-    return { ...s, count: ds.length, value: ds.reduce((a, d) => a + Number(d.value), 0) };
-  });
+    return { ...s, name: stageLabel(s, multi), count: ds.length, value: ds.reduce((a, d) => a + Number(d.value), 0) };
+  }).filter((s) => s.count || s.ghl_pipeline_id);
   const maxVal = Math.max(1, ...byStage.map((s) => s.value));
   const firstName = ctx.email.split("@")[0];
   const focus = ctx.canWrite ? await todaysFocus(loc).catch(() => null) : null;

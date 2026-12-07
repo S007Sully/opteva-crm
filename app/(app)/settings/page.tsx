@@ -2,6 +2,7 @@ import { ago, getContext } from "@/lib/context";
 import { ghlStatus } from "@/lib/ghl";
 import { supabaseAdmin, supabaseServer } from "@/lib/supabase/server";
 import { SyncPipeline } from "@/components/SyncPipeline";
+import { multiPipeline, stageLabel } from "@/lib/pipeline";
 import { Backfill } from "@/components/Backfill";
 import { Rules, type RuleRow } from "@/components/Rules";
 import { FieldDefs } from "@/components/FieldDefs";
@@ -21,7 +22,7 @@ export default async function Settings() {
   const sb = await supabaseServer();
   const [status, stages, defs, rules] = await Promise.all([
     ghlStatus(loc),
-    sb.from("crm_stages").select("id, name, ghl_stage_id").eq("location_id", loc).order("position"),
+    sb.from("crm_stages").select("id, name, ghl_stage_id, ghl_pipeline_id, pipeline_name").eq("location_id", loc).order("pipeline_position").order("position"),
     sb.from("crm_field_defs").select("id, key, label, type, options").eq("location_id", loc).order("position"),
     sb.from("crm_rules").select("id, trigger, stage_id, task_title, due_days, enabled").eq("location_id", loc).order("created_at"),
   ]);
@@ -31,6 +32,12 @@ export default async function Settings() {
     .order("created_at", { ascending: false }).limit(15)).data ?? [];
   const rows = stages.data ?? [];
   const unmapped = rows.filter((s) => !s.ghl_stage_id).length;
+  // Stages grouped by pipeline, in the order GHL lists them. CRM-only stages come last.
+  const groups = [...rows.reduce((m, s) => {
+    const k = s.ghl_stage_id ? s.pipeline_name ?? "Pipeline" : "CRM only";
+    return m.set(k, [...(m.get(k) ?? []), s]);
+  }, new Map<string, typeof rows>())];
+  const multi = multiPipeline(rows);
   const ready = status.state === "ready";
 
   return (
@@ -44,22 +51,27 @@ export default async function Settings() {
 
       <div className="card">
         <h2><span>Pipeline stages</span><span className={`pill ${unmapped ? "today" : "customer"}`}>{unmapped ? `${unmapped} not linked` : "All linked"}</span></h2>
-        <p className="muted" style={{ margin: "0 0 12px" }}>A stage must be linked to a GHL stage before deals in it sync both ways.</p>
-        <div className="list" style={{ marginBottom: 12 }}>
-          {rows.map((s) => (
-            <div className="list-item" key={s.id}>
-              <div className="body"><strong>{s.name}</strong></div>
-              <span className={`pill ${s.ghl_stage_id ? "customer" : "lead"}`}>{s.ghl_stage_id ? "Linked" : "CRM only"}</span>
+        <p className="muted" style={{ margin: "0 0 12px" }}>Every GHL pipeline is synced. A stage must be linked to a GHL stage before deals in it sync both ways.</p>
+        {groups.map(([name, list]) => (
+          <div key={name} style={{ marginBottom: 12 }}>
+            {groups.length > 1 && <h3 className="small muted" style={{ margin: "0 0 6px", textTransform: "uppercase", letterSpacing: ".04em" }}>{name}</h3>}
+            <div className="list">
+              {list.map((s) => (
+                <div className="list-item" key={s.id}>
+                  <div className="body"><strong>{s.name}</strong></div>
+                  <span className={`pill ${s.ghl_stage_id ? "customer" : "lead"}`}>{s.ghl_stage_id ? "Linked" : "CRM only"}</span>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          </div>
+        ))}
         <SyncPipeline disabled={!ready} />
       </div>
 
       <div className="card">
         <h2>Workflow rules</h2>
         <p className="muted" style={{ margin: "0 0 12px" }}>Automatic follow-up tasks. When something happens, a task is created for you. Rules never send messages. They run when a contact is added or a deal is moved here in the CRM.</p>
-        <Rules rules={(rules.data ?? []) as RuleRow[]} stages={(stages.data ?? []).map((s) => ({ id: s.id, name: s.name }))} />
+        <Rules rules={(rules.data ?? []) as RuleRow[]} stages={rows.map((s) => ({ id: s.id, name: stageLabel(s, multi) }))} />
       </div>
 
       <div className="card">
@@ -70,7 +82,7 @@ export default async function Settings() {
 
       <div className="card">
         <h2>Import existing GHL data</h2>
-        <p className="muted" style={{ margin: "0 0 12px" }}>Brings in every contact, the deals in the linked pipeline, and the 500 most recent conversations. Safe to run more than once: nothing is duplicated.</p>
+        <p className="muted" style={{ margin: "0 0 12px" }}>Brings in every contact, the deals in every pipeline, and the 500 most recent conversations. Safe to run more than once: nothing is duplicated.</p>
         <Backfill disabled={!ready} />
       </div>
 

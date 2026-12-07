@@ -1,4 +1,5 @@
 import { getContext, money } from "@/lib/context";
+import { multiPipeline, stageLabel } from "@/lib/pipeline";
 import { supabaseServer } from "@/lib/supabase/server";
 
 export const maxDuration = 60;
@@ -27,7 +28,7 @@ export default async function Reports() {
   const since = new Date(Date.now() - 56 * DAY).toISOString();
   const month = new Date(Date.now() - 30 * DAY).toISOString();
   const [stages, deals, leads, msgs, camps] = await Promise.all([
-    sb.from("crm_stages").select("id, name, position").eq("location_id", loc).order("position"),
+    sb.from("crm_stages").select("id, name, position, ghl_pipeline_id, pipeline_name").eq("location_id", loc).order("pipeline_position").order("position"),
     sb.from("crm_deals").select("value, status, stage_id, created_at, updated_at, crm_contacts(source)").eq("location_id", loc).limit(5000),
     sb.from("crm_contacts").select("created_at").eq("location_id", loc).gte("created_at", since).limit(5000),
     sb.from("crm_activities").select("direction, kind").eq("location_id", loc).in("kind", ["sms", "email"]).gte("created_at", month).limit(10000),
@@ -52,10 +53,12 @@ export default async function Reports() {
     const a = new Date(start.getTime() + i * 7 * DAY), b = new Date(a.getTime() + 7 * DAY);
     weeks.push({ label: a.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }), value: (leads.data ?? []).filter((c) => { const t = new Date(c.created_at).getTime(); return t >= a.getTime() && t < b.getTime(); }).length });
   }
+  const multi = multiPipeline(stages.data ?? []);
+  // Empty CRM-only stages are leftovers, so they are left off the chart.
   const byStage = (stages.data ?? []).map((s) => {
     const ds = open.filter((d) => d.stage_id === s.id);
-    return { label: s.name, value: sum(ds), hint: `${ds.length} deals` };
-  });
+    return { label: stageLabel(s, multi), value: sum(ds), hint: `${ds.length} deals`, keep: ds.length > 0 || !!s.ghl_pipeline_id };
+  }).filter((s) => s.keep);
   const m = msgs.data ?? [];
   const inbound = m.filter((x) => x.direction === "inbound").length, outbound = m.length - inbound;
 

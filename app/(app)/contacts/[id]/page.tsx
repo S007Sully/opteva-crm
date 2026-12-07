@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ago, fullName, getContext, money } from "@/lib/context";
+import { multiPipeline, stageLabel, type StageRow } from "@/lib/pipeline";
 import { supabaseServer } from "@/lib/supabase/server";
 import { addNote, createDeal, createTask, knownTags, setContactStatus } from "@/lib/actions";
 import { TagEditor } from "@/components/TagEditor";
@@ -19,13 +20,14 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
   const [{ data: c }, acts, deals, tasks, stages, defs] = await Promise.all([
     sb.from("crm_contacts").select("*").eq("id", id).maybeSingle(),
     sb.from("crm_activities").select("id, kind, direction, body, created_at").eq("contact_id", id).order("created_at", { ascending: false }).limit(50),
-    sb.from("crm_deals").select("id, title, value, status, crm_stages(name)").eq("contact_id", id).order("created_at", { ascending: false }),
+    sb.from("crm_deals").select("id, title, value, status, crm_stages(name, pipeline_name)").eq("contact_id", id).order("created_at", { ascending: false }),
     sb.from("crm_tasks").select("id, title, due_at, done").eq("contact_id", id).order("done").order("due_at"),
-    sb.from("crm_stages").select("id, name").eq("location_id", ctx.current!.id).order("position"),
+    sb.from("crm_stages").select("id, name, ghl_pipeline_id, pipeline_name").eq("location_id", ctx.current!.id).order("pipeline_position").order("position"),
     sb.from("crm_field_defs").select("id, key, label, type, options").eq("location_id", ctx.current!.id).order("position"),
   ]);
   if (!c) notFound();
   const suggestions = ctx.canWrite ? await knownTags() : [];
+  const multi = multiPipeline(stages.data ?? []);
   const path = `/contacts/${id}`;
 
   return (
@@ -78,7 +80,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
             <div className="list">
               {(deals.data ?? []).map((d) => (
                 <div className="list-item" key={d.id}>
-                  <div className="body"><strong>{d.title}</strong><p>{(d.crm_stages as unknown as { name: string } | null)?.name ?? d.status}</p></div>
+                  <div className="body"><strong>{d.title}</strong><p>{(() => { const st = d.crm_stages as unknown as { name: string; pipeline_name: string | null } | null; return st ? stageLabel(st as StageRow, multi) : d.status; })()}</p></div>
                   <strong className="num">{money(Number(d.value))}</strong>
                 </div>
               ))}
@@ -89,7 +91,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
                 <input type="hidden" name="contact_id" value={id} /><input type="hidden" name="back" value={path} />
                 <input name="title" className="input" placeholder="Deal name" aria-label="Deal name" required style={{ flex: 2, minWidth: 120 }} />
                 <input name="value" type="number" min="0" step="1" className="input" placeholder="$" aria-label="Value in dollars" style={{ flex: 1, minWidth: 70 }} />
-                <select name="stage_id" className="select" aria-label="Stage" style={{ flex: 1, minWidth: 110 }}>{(stages.data ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+                <select name="stage_id" className="select" aria-label="Stage" style={{ flex: 1, minWidth: 110 }}>{(stages.data ?? []).map((s) => <option key={s.id} value={s.id}>{stageLabel(s, multi)}</option>)}</select>
                 <button className="btn btn-ghost btn-sm">Add</button>
               </form>
             )}
