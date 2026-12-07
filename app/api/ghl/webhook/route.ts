@@ -62,15 +62,20 @@ function authorised(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  if (!authorised(req)) return NextResponse.json({ error: "unauthorised" }, { status: 401 });
+  // One log line per call, so a delivery can be traced. Never logs the secret or contact details.
+  if (!authorised(req)) {
+    console.warn("[ghl-webhook] 401 wrong or missing secret", { hasSecret: req.nextUrl.searchParams.has("secret"), serverSecretSet: !!process.env.GHL_WEBHOOK_SECRET });
+    return NextResponse.json({ error: "unauthorised" }, { status: 401 });
+  }
   const raw: Body = await req.json().catch(() => ({}));
   const b: Body = raw.type && raw.locationId ? raw : fromWorkflow(raw);
+  console.log("[ghl-webhook] received", { type: b.type, workflow: !!b.workflow, hasLocation: !!(b.locationId ?? b.location?.id), hasId: !!b.id, keys: Object.keys(raw).slice(0, 40) });
   const ghlLocation = b.locationId ?? b.location?.id;
   if (!ghlLocation) return NextResponse.json({ error: "missing locationId" }, { status: 400 });
 
   const db = supabaseAdmin();
   const { data: loc } = await db.from("locations").select("id, agency_id").eq("ghl_location_id", ghlLocation).maybeSingle();
-  if (!loc) return NextResponse.json({ ok: true, skipped: "unknown location" });
+  if (!loc) { console.warn("[ghl-webhook] unknown location", ghlLocation); return NextResponse.json({ ok: true, skipped: "unknown location" }); }
   const base = { agency_id: loc.agency_id, location_id: loc.id };
   const type = String(b.type ?? "");
 
