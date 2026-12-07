@@ -2,6 +2,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { smsKeyword } from "@/lib/optout";
+import { ghl, V_CONVERSATIONS } from "@/lib/ghl";
+
+export const maxDuration = 30;
 
 /**
  * GHL -> CRM sync. Point a GHL webhook (or workflow "Webhook" action) at
@@ -25,11 +28,13 @@ function fromWorkflow(b: Body): Body {
   const oppName = str(cd.opportunity_name) ?? str(b.opportunity_name);
   // Fields only a deal has. If any is present and no explicit opportunity id was sent, plain `id` is the deal.
   const dealish = ["pipelineId", "pipeline_id", "pipelineStageId", "pipeline_stage_id", "stageId", "stageName", "stage", "monetaryValue", "lead_value", "pipleline_stage"].some((k) => str(b[k]) !== undefined);
-  const oppId = str(cd.opportunity_id) ?? str(b.opportunity_id) ?? str(b.opportunityId) ?? (dealish ? str(b.id) : undefined);
-  // A hand-built body may send the contact as plain `id`. Only trust that when nothing marks this as a deal.
-  const contactId = str(cd.contact_id) ?? str(b.contact_id) ?? str(b.contactId) ?? (!oppName && !oppId ? str(b.id) : undefined);
-  const full = str(b.full_name) ?? str(b.name);
-  const [nameFirst, ...nameRest] = !oppName && full ? full.trim().split(/\s+/) : [];
+  const explicitOpp = str(cd.opportunity_id) ?? str(b.opportunity_id) ?? str(b.opportunityId);
+  const oppId = explicitOpp ?? (dealish ? str(b.id) : undefined);
+  // Plain `id` and `name` describe the contact, unless they are the only thing identifying a deal.
+  const idIsDeal = !explicitOpp && dealish;
+  const contactId = str(cd.contact_id) ?? str(b.contact_id) ?? str(b.contactId) ?? (idIsDeal ? undefined : str(b.id));
+  const full = str(b.full_name) ?? (idIsDeal ? undefined : str(b.name));
+  const [nameFirst, ...nameRest] = full ? full.trim().split(/\s+/) : [];
   const msgBody = str(cd.body) ?? str(msg.body) ?? (typeof b.message === "string" ? str(b.message) : undefined) ?? str(b.body);
   const type = str(cd.type) ?? str(b.type) ?? (oppName || oppId ? "OpportunityUpdate" : msgBody ? "InboundMessage" : "ContactUpdate");
   const rawTags = cd.tags ?? b.tags;
@@ -45,7 +50,7 @@ function fromWorkflow(b: Body): Body {
   if (type.startsWith("Opportunity")) {
     Object.assign(out, {
       id: oppId ?? (b.opportunity_name ? str(b.id) : undefined),
-      name: oppName ?? str(b.name), monetaryValue: cd.value ?? b.lead_value ?? b.monetaryValue ?? b.value, status: str(cd.status) ?? str(b.status), contactId,
+      name: oppName ?? (idIsDeal ? str(b.name) : undefined), monetaryValue: cd.value ?? b.lead_value ?? b.monetaryValue ?? b.value, status: str(cd.status) ?? str(b.status), contactId,
       pipelineStageId: str(cd.stage_id) ?? str(b.pipeline_stage_id) ?? str(b.pipelineStageId) ?? str(b.stageId),
       stageName: str(cd.stage_name) ?? str(b.pipleline_stage) ?? str(b.pipeline_stage) ?? str(b.stageName) ?? str(b.stage),
     });
@@ -67,6 +72,41 @@ function authorised(req: NextRequest) {
   const got = req.nextUrl.searchParams.get("secret") ?? "";
   if (!want || got.length !== want.length) return false;
   return timingSafeEqual(Buffer.from(got), Buffer.from(want));
+}
+
+const plain = (v: unknown) => String(v ?? "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim().slice(0, 5000);
+
+/** Copy a contact's latest messages from GHL into the CRM. Keyed on the GHL message id, so repeats add nothing. */
+async function pullMessages(db: ReturnType<typeof supabaseAdmin>, base: Body, loc: string, ghlContactId: string, crmContactId: string | null) {
+  const found = await ghl(loc, "GET", (locationId) => `/conversations/search?locationId=${encodeURIComponent(locationId)}&contactId=${encodeURIComponent(ghlContactId)}&limit=5`, undefined, V_CONVERSATIONS);
+  if (!found.ok) { console.warn("[ghl-webhook] conversation lookup failed", found.reason); return 0; }
+  const convs: Body[] = found.data?.conversations ?? [];
+  const rows: Body[] = [];
+  for (const c of convs.slice(0, 3)) {
+    const m = await ghl(loc, "GET", `/conversations/${c.id}/messages?limit=30`, undefined, V_CONVERSATIONS);
+    if (!m.ok) continue;
+    const list: Body[] = m.data?.messages?.messages ?? (Array.isArray(m.data?.messages) ? m.data.messages : []);
+    for (const msg of list) {
+      const mt = String(msg.messageType ?? "").toUpperCase();
+      const kind = mt.includes("EMAIL") ? "email" : mt.includes("CALL") ? "call" : mt.includes("SMS") ? "sms" : null;
+      if (!kind || !msg.id) continue;
+      rows.push({
+        ...base, ghl_message_id: msg.id, contact_id: crmContactId, kind,
+        direction: msg.direction === "inbound" ? "inbound" : "outbound",
+        body: plain(msg.body) || (kind === "call" ? `Call ${msg.status ?? ""}`.trim() : kind === "email" ? plain(msg.subject ?? msg.meta?.email?.subject) || "Email" : ""),
+        ...(msg.dateAdded ? { created_at: msg.dateAdded } : {}),
+      });
+    }
+  }
+  if (!rows.length) return 0;
+  const { data, error } = await db.from("crm_activities").upsert(rows, { onConflict: "location_id,ghl_message_id", ignoreDuplicates: true }).select("kind, direction, body, created_at");
+  if (error) { console.warn("[ghl-webhook] message save failed", error.message); return 0; }
+  // A newly arrived STOP or START text changes whether this person can be texted. The most recent one wins.
+  const words = (data ?? []).filter((r) => r.kind === "sms" && r.direction === "inbound")
+    .sort((x, y) => String(x.created_at).localeCompare(String(y.created_at))).map((r) => smsKeyword(r.body)).filter(Boolean);
+  const word = words.at(-1);
+  if (word && crmContactId) await db.from("crm_contacts").update({ sms_opt_out: word === "stop" }).eq("id", crmContactId);
+  return data?.length ?? 0;
 }
 
 export async function POST(req: NextRequest) {
@@ -117,6 +157,20 @@ export async function POST(req: NextRequest) {
     }
   } else if (type.startsWith("Opportunity")) {
     if (!b.id) return NextResponse.json({ error: "missing opportunity id: add custom data opportunity_id" }, { status: 400 });
+    // A workflow says "this deal changed" but carries few details, so read the deal itself from GHL.
+    let existing: { id: string } | null = null;
+    if (b.workflow) {
+      const got = await ghl(loc.id, "GET", `/opportunities/${encodeURIComponent(b.id)}`);
+      const o: Body | undefined = got.ok ? (got.data?.opportunity ?? got.data) : undefined;
+      if (o?.id) {
+        b.name = o.name ?? b.name; b.monetaryValue = o.monetaryValue ?? b.monetaryValue; b.status = o.status ?? b.status;
+        b.pipelineStageId = o.pipelineStageId ?? b.pipelineStageId; b.contactId = o.contactId ?? o.contact?.id ?? b.contactId;
+      } else {
+        console.warn("[ghl-webhook] could not read the deal from GHL", got.ok ? "empty" : got.reason);
+        const { data } = await db.from("crm_deals").select("id").eq("location_id", loc.id).eq("ghl_opportunity_id", b.id).maybeSingle();
+        existing = data;
+      }
+    }
     let stageId: string | null = null;
     if (b.pipelineStageId) {
       const { data: st } = await db.from("crm_stages").select("id").eq("location_id", loc.id).eq("ghl_stage_id", b.pipelineStageId).maybeSingle();
@@ -127,10 +181,17 @@ export async function POST(req: NextRequest) {
       stageId = st?.[0]?.id ?? null;
     }
     const status = b.status === "won" ? "won" : b.status === "lost" || b.status === "abandoned" ? "lost" : "open";
-    await db.from("crm_deals").upsert({
-      ...base, ghl_opportunity_id: b.id, title: b.name ?? "Opportunity", value: Number(b.monetaryValue ?? 0) || 0,
-      status, contact_id: await contactId(b.contactId), ...(stageId ? { stage_id: stageId } : {}),
-    }, { onConflict: "location_id,ghl_opportunity_id" });
+    const cid = await contactId(b.contactId);
+    if (existing) {
+      // GHL could not be read: only touch what the payload actually told us, never blank a good record.
+      const patch: Body = { ...(b.name ? { title: b.name } : {}), ...(b.status ? { status } : {}), ...(cid ? { contact_id: cid } : {}), ...(stageId ? { stage_id: stageId } : {}) };
+      if (Object.keys(patch).length) await db.from("crm_deals").update(patch).eq("id", existing.id);
+    } else {
+      await db.from("crm_deals").upsert({
+        ...base, ghl_opportunity_id: b.id, title: b.name ?? "Opportunity", value: Number(b.monetaryValue ?? 0) || 0,
+        status, contact_id: cid, ...(stageId ? { stage_id: stageId } : {}),
+      }, { onConflict: "location_id,ghl_opportunity_id" });
+    }
   } else if (type === "InboundMessage" || type === "OutboundMessage") {
     const mt = String(b.messageType ?? "").toUpperCase();
     const kind = mt.includes("EMAIL") ? "email" : mt.includes("CALL") ? "call" : "sms";
@@ -147,5 +208,13 @@ export async function POST(req: NextRequest) {
   } else {
     return NextResponse.json({ ok: true, ignored: type });
   }
+
+  // Workflows do not carry message text, so on every workflow call pull this contact's recent messages from GHL.
+  let messages = 0;
+  if (b.workflow && wc?.contactId && type !== "ContactDelete") {
+    try { messages = await pullMessages(db, base, loc.id, wc.contactId, await contactId(wc.contactId)); }
+    catch (e) { console.warn("[ghl-webhook] message pull failed", e instanceof Error ? e.message : "unknown"); }
+  }
+  console.log("[ghl-webhook] done", { type, messagesAdded: messages });
   return NextResponse.json({ ok: true });
 }
