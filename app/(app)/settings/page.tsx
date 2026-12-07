@@ -1,5 +1,5 @@
 import { ago, getContext } from "@/lib/context";
-import { ghlStatus } from "@/lib/ghl";
+import { ghl, ghlStatus } from "@/lib/ghl";
 import { supabaseAdmin, supabaseServer } from "@/lib/supabase/server";
 import { SyncPipeline } from "@/components/SyncPipeline";
 import { multiPipeline, stageLabel } from "@/lib/pipeline";
@@ -14,6 +14,8 @@ export const maxDuration = 60;
 const label: Record<string, string> = {
   ready: "Connected", not_configured: "Server key missing", no_location: "No GHL location", no_token: "Not connected", expired: "Token expired",
 };
+
+const ready0 = (st: string) => st === "ready";
 
 export default async function Settings() {
   const ctx = await getContext();
@@ -30,6 +32,11 @@ export default async function Settings() {
   const log = status.state === "not_configured" ? [] : (await supabaseAdmin().from("integration_log")
     .select("id, method, endpoint, status_code, response_body, created_at").eq("location_id", loc).eq("provider", "gohighlevel")
     .order("created_at", { ascending: false }).limit(15)).data ?? [];
+  // Read-only list of the GHL workflows. The API gives names and status only, never the steps.
+  type Wf = { id: string; name: string; status?: string };
+  const wf = ready0(status.state) ? await ghl<{ workflows?: Wf[] }>(loc, "GET", (g) => `/workflows/?locationId=${g}`) : null;
+  const flows = wf?.ok ? [...(wf.data?.workflows ?? [])].sort((a, b) => Number(b.status === "published") - Number(a.status === "published") || a.name.localeCompare(b.name)) : [];
+  const ghlLoc = (await supabaseAdmin().from("locations").select("ghl_location_id").eq("id", loc).maybeSingle()).data?.ghl_location_id;
   const rows = stages.data ?? [];
   const unmapped = rows.filter((s) => !s.ghl_stage_id).length;
   // Stages grouped by pipeline, in the order GHL lists them. CRM-only stages come last.
@@ -72,6 +79,24 @@ export default async function Settings() {
         <h2>Workflow rules</h2>
         <p className="muted" style={{ margin: "0 0 12px" }}>Automatic follow-up tasks. When something happens, a task is created for you. Rules never send messages. They run when a contact is added or a deal is moved here in the CRM.</p>
         <Rules rules={(rules.data ?? []) as RuleRow[]} stages={rows.map((s) => ({ id: s.id, name: stageLabel(s, multi) }))} />
+      </div>
+
+      <div className="card">
+        <h2><span>GHL automations</span>{wf?.ok && <span className="pill customer">{flows.filter((f) => f.status === "published").length} running</span>}</h2>
+        <p className="muted" style={{ margin: "0 0 12px" }}>These keep running in GHL. They are listed here so you can see everything in one place. Open one to change it.</p>
+        {!wf ? <div className="empty"><strong>GHL is not connected.</strong>Connect it to see your automations.</div>
+          : !wf.ok ? <div className="empty"><strong>Could not read your automations.</strong>{wf.reason}. The GHL connection may not allow reading workflows. Nothing is broken.</div>
+          : flows.length ? (
+            <div className="list">
+              {flows.map((f) => (
+                <div className="list-item" key={f.id}>
+                  <div className="body"><strong>{f.name}</strong></div>
+                  <span className={`pill ${f.status === "published" ? "customer" : "lead"}`}>{f.status === "published" ? "Running" : "Draft"}</span>
+                  {ghlLoc && <a className="small" href={`https://app.gohighlevel.com/v2/location/${ghlLoc}/automation/workflows/${f.id}`} target="_blank" rel="noreferrer" style={{ marginLeft: 8 }}>Open</a>}
+                </div>
+              ))}
+            </div>
+          ) : <div className="empty"><strong>No automations found.</strong>Workflows you build in GHL will show here.</div>}
       </div>
 
       <div className="card">
