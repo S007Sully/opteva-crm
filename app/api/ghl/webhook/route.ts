@@ -19,7 +19,12 @@ export const maxDuration = 30;
  */
 type Body = Record<string, any>;
 
-const str = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : String(v));
+/** A usable value, or undefined. GHL sends the text "null" or an unfilled {{merge.field}} when it has nothing. */
+const str = (v: unknown) => {
+  if (v === undefined || v === null) return undefined;
+  const t = String(v).trim();
+  return !t || t === "null" || t === "undefined" || /^\{\{.*\}\}$/.test(t) ? undefined : t;
+};
 
 /** Translate a workflow webhook into the app-event shape. Custom data wins over standard fields. */
 function fromWorkflow(b: Body): Body {
@@ -75,6 +80,33 @@ function authorised(req: NextRequest) {
 }
 
 const plain = (v: unknown) => String(v ?? "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim().slice(0, 5000);
+
+/** Copy a contact's deals from GHL into the CRM: name, value, stage, status. Keyed on the GHL deal id. */
+async function pullDeals(db: ReturnType<typeof supabaseAdmin>, base: Body, loc: string, ghlContactId: string, crmContactId: string | null) {
+  const res = await ghl(loc, "GET", (locationId) => `/opportunities/search?location_id=${encodeURIComponent(locationId)}&contact_id=${encodeURIComponent(ghlContactId)}&limit=20`);
+  if (!res.ok) { console.warn("[ghl-webhook] deal lookup failed", res.reason); return 0; }
+  // Only keep deals GHL says belong to this contact, in case the filter is ignored.
+  const rows: Body[] = (res.data?.opportunities ?? []).filter((o: Body) => o?.id && (o.contactId ?? o.contact?.id) === ghlContactId);
+  if (!rows.length) return 0;
+  const { data: stages } = await db.from("crm_stages").select("id, ghl_stage_id").eq("location_id", loc).not("ghl_stage_id", "is", null);
+  const stageOf = new Map((stages ?? []).map((st) => [st.ghl_stage_id as string, st.id as string]));
+  const row = (o: Body) => ({
+    ...base, ghl_opportunity_id: o.id, title: o.name ?? "Opportunity", value: Number(o.monetaryValue ?? 0) || 0,
+    status: o.status === "won" ? "won" : o.status === "lost" || o.status === "abandoned" ? "lost" : "open",
+    contact_id: crmContactId,
+  });
+  // Two batches, so a deal in a stage the CRM does not know keeps its current column instead of losing it.
+  const known = rows.filter((o) => stageOf.get(o.pipelineStageId)).map((o) => ({ ...row(o), stage_id: stageOf.get(o.pipelineStageId) }));
+  const unknown = rows.filter((o) => !stageOf.get(o.pipelineStageId)).map(row);
+  for (const batch of [known, unknown]) {
+    if (!batch.length) continue;
+    const { error } = await db.from("crm_deals").upsert(batch, { onConflict: "location_id,ghl_opportunity_id" });
+    if (error) { console.warn("[ghl-webhook] deal save failed", error.message); return 0; }
+  }
+  const unmatched = rows.filter((o) => !stageOf.get(o.pipelineStageId)).length;
+  if (unmatched) console.warn("[ghl-webhook] deals in a stage the CRM does not know. Run Sync pipeline.", unmatched);
+  return rows.length;
+}
 
 /** Copy a contact's latest messages from GHL into the CRM. Keyed on the GHL message id, so repeats add nothing. */
 async function pullMessages(db: ReturnType<typeof supabaseAdmin>, base: Body, loc: string, ghlContactId: string, crmContactId: string | null) {
@@ -156,21 +188,9 @@ export async function POST(req: NextRequest) {
       }, { onConflict: "location_id,ghl_contact_id" });
     }
   } else if (type.startsWith("Opportunity")) {
-    if (!b.id) return NextResponse.json({ error: "missing opportunity id: add custom data opportunity_id" }, { status: 400 });
-    // A workflow says "this deal changed" but carries few details, so read the deal itself from GHL.
-    let existing: { id: string } | null = null;
-    if (b.workflow) {
-      const got = await ghl(loc.id, "GET", `/opportunities/${encodeURIComponent(b.id)}`);
-      const o: Body | undefined = got.ok ? (got.data?.opportunity ?? got.data) : undefined;
-      if (o?.id) {
-        b.name = o.name ?? b.name; b.monetaryValue = o.monetaryValue ?? b.monetaryValue; b.status = o.status ?? b.status;
-        b.pipelineStageId = o.pipelineStageId ?? b.pipelineStageId; b.contactId = o.contactId ?? o.contact?.id ?? b.contactId;
-      } else {
-        console.warn("[ghl-webhook] could not read the deal from GHL", got.ok ? "empty" : got.reason);
-        const { data } = await db.from("crm_deals").select("id").eq("location_id", loc.id).eq("ghl_opportunity_id", b.id).maybeSingle();
-        existing = data;
-      }
-    }
+    // Workflow deal events are handled below by pullDeals, which reads the contact's deals from GHL.
+    if (b.workflow) { /* nothing here */ } else {
+    if (!b.id) return NextResponse.json({ error: "missing opportunity id" }, { status: 400 });
     let stageId: string | null = null;
     if (b.pipelineStageId) {
       const { data: st } = await db.from("crm_stages").select("id").eq("location_id", loc.id).eq("ghl_stage_id", b.pipelineStageId).maybeSingle();
@@ -181,16 +201,10 @@ export async function POST(req: NextRequest) {
       stageId = st?.[0]?.id ?? null;
     }
     const status = b.status === "won" ? "won" : b.status === "lost" || b.status === "abandoned" ? "lost" : "open";
-    const cid = await contactId(b.contactId);
-    if (existing) {
-      // GHL could not be read: only touch what the payload actually told us, never blank a good record.
-      const patch: Body = { ...(b.name ? { title: b.name } : {}), ...(b.status ? { status } : {}), ...(cid ? { contact_id: cid } : {}), ...(stageId ? { stage_id: stageId } : {}) };
-      if (Object.keys(patch).length) await db.from("crm_deals").update(patch).eq("id", existing.id);
-    } else {
-      await db.from("crm_deals").upsert({
-        ...base, ghl_opportunity_id: b.id, title: b.name ?? "Opportunity", value: Number(b.monetaryValue ?? 0) || 0,
-        status, contact_id: cid, ...(stageId ? { stage_id: stageId } : {}),
-      }, { onConflict: "location_id,ghl_opportunity_id" });
+    await db.from("crm_deals").upsert({
+      ...base, ghl_opportunity_id: b.id, title: b.name ?? "Opportunity", value: Number(b.monetaryValue ?? 0) || 0,
+      status, contact_id: await contactId(b.contactId), ...(stageId ? { stage_id: stageId } : {}),
+    }, { onConflict: "location_id,ghl_opportunity_id" });
     }
   } else if (type === "InboundMessage" || type === "OutboundMessage") {
     const mt = String(b.messageType ?? "").toUpperCase();
@@ -210,11 +224,14 @@ export async function POST(req: NextRequest) {
   }
 
   // Workflows do not carry message text, so on every workflow call pull this contact's recent messages from GHL.
-  let messages = 0;
+  let messages = 0; let deals = 0;
   if (b.workflow && wc?.contactId && type !== "ContactDelete") {
-    try { messages = await pullMessages(db, base, loc.id, wc.contactId, await contactId(wc.contactId)); }
+    const cid = await contactId(wc.contactId);
+    try { deals = await pullDeals(db, base, loc.id, wc.contactId, cid); }
+    catch (e) { console.warn("[ghl-webhook] deal pull failed", e instanceof Error ? e.message : "unknown"); }
+    try { messages = await pullMessages(db, base, loc.id, wc.contactId, cid); }
     catch (e) { console.warn("[ghl-webhook] message pull failed", e instanceof Error ? e.message : "unknown"); }
   }
-  console.log("[ghl-webhook] done", { type, messagesAdded: messages });
+  console.log("[ghl-webhook] done", { type, dealsSynced: deals, messagesAdded: messages });
   return NextResponse.json({ ok: true });
 }
