@@ -22,24 +22,32 @@ const str = (v: unknown) => (v === undefined || v === null || v === "" ? undefin
 function fromWorkflow(b: Body): Body {
   const cd: Body = b.customData ?? b.custom_data ?? {};
   const msg: Body = typeof b.message === "object" && b.message ? b.message : {};
-  const contactId = str(cd.contact_id) ?? str(b.contact_id);
   const oppName = str(cd.opportunity_name) ?? str(b.opportunity_name);
-  const msgBody = str(cd.body) ?? str(msg.body);
-  const type = str(cd.type) ?? (oppName ? "OpportunityUpdate" : msgBody ? "InboundMessage" : "ContactUpdate");
+  // Fields only a deal has. If any is present and no explicit opportunity id was sent, plain `id` is the deal.
+  const dealish = ["pipelineId", "pipeline_id", "pipelineStageId", "pipeline_stage_id", "stageId", "stageName", "stage", "monetaryValue", "lead_value", "pipleline_stage"].some((k) => str(b[k]) !== undefined);
+  const oppId = str(cd.opportunity_id) ?? str(b.opportunity_id) ?? str(b.opportunityId) ?? (dealish ? str(b.id) : undefined);
+  // A hand-built body may send the contact as plain `id`. Only trust that when nothing marks this as a deal.
+  const contactId = str(cd.contact_id) ?? str(b.contact_id) ?? str(b.contactId) ?? (!oppName && !oppId ? str(b.id) : undefined);
+  const full = str(b.full_name) ?? str(b.name);
+  const [nameFirst, ...nameRest] = !oppName && full ? full.trim().split(/\s+/) : [];
+  const msgBody = str(cd.body) ?? str(msg.body) ?? (typeof b.message === "string" ? str(b.message) : undefined) ?? str(b.body);
+  const type = str(cd.type) ?? str(b.type) ?? (oppName || oppId ? "OpportunityUpdate" : msgBody ? "InboundMessage" : "ContactUpdate");
   const rawTags = cd.tags ?? b.tags;
   const tags = Array.isArray(rawTags) ? rawTags.map(String)
     : typeof rawTags === "string" ? rawTags.split(",").map((t) => t.trim()).filter(Boolean) : undefined;
   const contact = {
-    contactId, firstName: str(b.first_name), lastName: str(b.last_name), email: str(b.email), phone: str(b.phone),
-    companyName: str(b.company_name), source: str(b.contact_source), tags,
+    contactId, firstName: str(b.first_name) ?? str(b.firstName) ?? nameFirst,
+    lastName: str(b.last_name) ?? str(b.lastName) ?? (nameRest.length ? nameRest.join(" ") : undefined),
+    email: str(b.email), phone: str(b.phone),
+    companyName: str(b.company_name) ?? str(b.companyName), source: str(b.contact_source) ?? str(b.source), tags,
   };
-  const out: Body = { type, locationId: b.location?.id ?? b.location_id ?? cd.location_id, workflow: true, contact };
+  const out: Body = { type, locationId: b.location?.id ?? b.location_id ?? b.locationId ?? cd.location_id, workflow: true, contact };
   if (type.startsWith("Opportunity")) {
     Object.assign(out, {
-      id: str(cd.opportunity_id) ?? str(b.opportunity_id) ?? (b.opportunity_name ? str(b.id) : undefined),
-      name: oppName, monetaryValue: cd.value ?? b.lead_value, status: str(cd.status) ?? str(b.status), contactId,
-      pipelineStageId: str(cd.stage_id) ?? str(b.pipeline_stage_id),
-      stageName: str(cd.stage_name) ?? str(b.pipleline_stage) ?? str(b.pipeline_stage),
+      id: oppId ?? (b.opportunity_name ? str(b.id) : undefined),
+      name: oppName ?? str(b.name), monetaryValue: cd.value ?? b.lead_value ?? b.monetaryValue ?? b.value, status: str(cd.status) ?? str(b.status), contactId,
+      pipelineStageId: str(cd.stage_id) ?? str(b.pipeline_stage_id) ?? str(b.pipelineStageId) ?? str(b.stageId),
+      stageName: str(cd.stage_name) ?? str(b.pipleline_stage) ?? str(b.pipeline_stage) ?? str(b.stageName) ?? str(b.stage),
     });
   } else if (type === "InboundMessage" || type === "OutboundMessage") {
     const t = String(cd.channel ?? msg.type ?? "").toUpperCase();
@@ -69,7 +77,7 @@ export async function POST(req: NextRequest) {
   }
   const raw: Body = await req.json().catch(() => ({}));
   const b: Body = raw.type && raw.locationId ? raw : fromWorkflow(raw);
-  console.log("[ghl-webhook] received", { type: b.type, workflow: !!b.workflow, hasLocation: !!(b.locationId ?? b.location?.id), hasId: !!b.id, keys: Object.keys(raw).slice(0, 40) });
+  console.log("[ghl-webhook] received", { type: b.type, workflow: !!b.workflow, hasLocation: !!(b.locationId ?? b.location?.id), hasId: !!b.id, hasContact: !!(b.contactId ?? b.contact?.contactId), keys: Object.keys(raw).slice(0, 40) });
   const ghlLocation = b.locationId ?? b.location?.id;
   if (!ghlLocation) return NextResponse.json({ error: "missing locationId" }, { status: 400 });
 
@@ -99,9 +107,10 @@ export async function POST(req: NextRequest) {
       await db.from("crm_contacts").delete().eq("location_id", loc.id).eq("ghl_contact_id", b.id);
     } else {
       await db.from("crm_contacts").upsert({
-        ...base, ghl_contact_id: b.id, first_name: b.firstName ?? null, last_name: b.lastName ?? null,
-        email: b.email ?? null, phone: b.phone ?? null, company: b.companyName ?? null,
-        source: b.source ?? null,
+        ...base, ghl_contact_id: b.id,
+        ...(b.workflow
+          ? Object.fromEntries(Object.entries({ first_name: b.firstName, last_name: b.lastName, email: b.email, phone: b.phone, company: b.companyName, source: b.source }).filter(([, v]) => v !== undefined))
+          : { first_name: b.firstName ?? null, last_name: b.lastName ?? null, email: b.email ?? null, phone: b.phone ?? null, company: b.companyName ?? null, source: b.source ?? null }),
         // A workflow that sends no tags must not wipe the ones already on the contact.
         ...(Array.isArray(b.tags) ? { tags: b.tags } : b.workflow ? {} : { tags: [] }),
       }, { onConflict: "location_id,ghl_contact_id" });
