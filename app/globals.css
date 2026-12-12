@@ -323,3 +323,9 @@ tbody tr:hover { background: #fafcfd; }
   .studio { grid-template-columns: minmax(0, 1fr); }
   .thero { gap: 14px; }
 }
+
+/* Install-as-app prompt */
+.pwa-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 60; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 24px); background: var(--navy); color: #fff; padding: 10px 14px; border-radius: var(--r-md); box-shadow: var(--shadow); font-size: 13px; }
+.pwa-bar .btn { background: var(--aqua); color: var(--navy); border: 0; border-radius: var(--r-sm); padding: 6px 12px; font-weight: 600; cursor: pointer; }
+.pwa-x { background: none; border: 0; color: #fff; font-size: 20px; line-height: 1; cursor: pointer; opacity: .7; }
+@media (min-width: 761px) { .pwa-bar { bottom: 20px; } }
