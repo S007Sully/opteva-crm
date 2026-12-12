@@ -11,7 +11,7 @@ import { supabaseAdmin } from "../supabase/server";
 import { brandFromProfile } from "../../motion/brand";
 import { enqueueRender } from "../render/jobs";
 import { planVideoSpec } from "./videoPlanner";
-import { ActionInput, AGENTS, apptStage, lastTouch, LOOKBACK_DAYS, NOSHOW_WINDOW_H, CANCEL_WINDOW_H, openTimesOn, whenIn, type ApptFacts, type ApptStage, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
+import { ActionInput, AGENTS, apptStage, lastTouch, reviewDue, REVIEW_COOLDOWN_DAYS, REVIEW_WINDOW_H, LOOKBACK_DAYS, NOSHOW_WINDOW_H, CANCEL_WINDOW_H, openTimesOn, whenIn, type ApptFacts, type ApptStage, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
 
 /**
  * The agent runtime: queue a run, let the model decide, then either wait for a person or act.
@@ -263,6 +263,48 @@ export async function startReactivations(db: Db, now = new Date()): Promise<stri
   return ids;
 }
 
+/**
+ * Queue a review request for each visit marked "showed up" that is a few hours old, for every switched-on reviews agent.
+ * One per person per 90 days, at most `max_per_day` a day, inside sending hours, and nothing without a review link.
+ */
+export async function startReviews(db: Db, now = new Date()): Promise<string[]> {
+  const { data: agents } = await db.from("crm_agents").select("id, agency_id, location_id, kind, config").eq("enabled", true).eq("kind", "reviews");
+  const ids: string[] = [];
+  const iso = (ms: number) => new Date(ms).toISOString(), t = now.getTime();
+  for (const a of agents ?? []) {
+    const cfg = Config.safeParse(a.config ?? {}).data ?? defaultConfig();
+    if (!cfg.review_link || !inSendWindow(cfg, now)) continue;
+    const today = await db.from("crm_agent_runs").select("id", { count: "exact", head: true }).eq("agent_id", a.id).eq("trigger", "schedule").gte("created_at", iso(t - 86400e3));
+    const room = Math.min(cfg.max_per_day - (today.count ?? 0), BACKLOG_MAX - (await backlog(db, a.id)), 5);
+    if (room <= 0) continue;
+    const { data: visits } = await db.from("crm_appointments").select(APPT_COLS).eq("location_id", a.location_id).eq("status", "showed").not("contact_id", "is", null)
+      .gte("end_at", iso(t - REVIEW_WINDOW_H * 3600e3)).lte("end_at", iso(t - cfg.review_delay_hours * 3600e3)).order("end_at", { ascending: false }).limit(40);
+    let queued = 0;
+    const seen = new Set<string>();
+    for (const v of (visits ?? []) as Appt[]) {
+      if (queued >= room) break;
+      const cid = v.contact_id as string;
+      if (seen.has(cid) || !reviewDue(v, now, cfg)) continue;
+      seen.add(cid);
+      const facts = await loadFacts(db, cid);
+      if (!facts || facts.location_id !== a.location_id || AGENTS.reviews.eligible(facts, false, now, cfg)) continue;
+      // Not twice in three months, and nothing already waiting on them or another agent on them right now.
+      const recent = iso(t - 15 * 60_000);
+      const [asked, waiting, other] = await Promise.all([
+        db.from("crm_agent_runs").select("id", { count: "exact", head: true }).eq("agent_id", a.id).eq("contact_id", cid).in("status", ["queued", "running", "done"]).gte("created_at", iso(t - REVIEW_COOLDOWN_DAYS * 86400e3)),
+        db.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("contact_id", cid).in("status", ["pending", "executing"]),
+        db.from("crm_agent_runs").select("id", { count: "exact", head: true }).eq("contact_id", cid).neq("agent_id", a.id).in("status", ["queued", "running", "done"]).gte("created_at", recent),
+      ]);
+      if (asked.count || waiting.count || other.count) continue;
+      const { data } = await db.from("crm_agent_runs").upsert(
+        { agency_id: a.agency_id, location_id: a.location_id, agent_id: a.id, contact_id: cid, trigger: "schedule", dedupe_key: `review:${v.id}`, input: { appointment_id: v.id } },
+        { onConflict: "agent_id,dedupe_key", ignoreDuplicates: true }).select("id");
+      for (const r of data ?? []) { ids.push(r.id); queued++; }
+    }
+  }
+  return ids;
+}
+
 /** Cron safety net: finish runs the webhook queued but did not complete, start weekly plans, and close out runs that died mid-flight. */
 export async function sweepAgentRuns(budgetMs = 30_000) {
   const db = supabaseAdmin();
@@ -270,7 +312,7 @@ export async function sweepAgentRuns(budgetMs = 30_000) {
   // A run still "running" after five minutes died. Whatever it already did is in crm_agent_actions; it is not retried.
   const dead = await db.from("crm_agent_runs").update({ status: "failed", error: "Interrupted. Check what it already did before trying again.", finished_at: new Date().toISOString() })
     .eq("status", "running").lt("started_at", new Date(Date.now() - 8 * 60_000).toISOString()).select("id");
-  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[])), ...(await startAppointments(db).catch(() => [] as string[])), ...(await startReactivations(db).catch(() => [] as string[]))];
+  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[])), ...(await startAppointments(db).catch(() => [] as string[])), ...(await startReactivations(db).catch(() => [] as string[])), ...(await startReviews(db).catch(() => [] as string[]))];
   // Queued for 20 seconds or more means the webhook's own pass did not pick it up. Weekly plans start right away.
   const { data: due } = await db.from("crm_agent_runs").select("id").eq("status", "queued").lt("created_at", new Date(Date.now() - 20_000).toISOString()).order("created_at").limit(10);
   const todo = [...new Set([...planned, ...(due ?? []).map((r) => r.id)])];
@@ -330,6 +372,14 @@ export async function processRun(runId: string): Promise<void> {
       const v = (brand.data?.voice_json ?? {}) as Record<string, unknown>;
       const voice = [typeof v.brandVoice === "string" ? clip(v.brandVoice, 1200) : "", (brand.data?.banned_phrases ?? []).length ? `Never use: ${(brand.data!.banned_phrases as string[]).join("; ")}` : ""].filter(Boolean).join("\n");
       outboundBefore = facts.outbound; inboundBefore = facts.inbound ?? 0;
+      // Reviews: the visit must still be marked "showed up" and still be due. A test run may have none.
+      let visit: Appt | null = null;
+      if (def.kind === "reviews") {
+        const id = (run.input as { appointment_id?: string } | null)?.appointment_id;
+        if (id) visit = ((await db.from("crm_appointments").select(APPT_COLS).eq("id", id).eq("location_id", run.location_id).eq("contact_id", run.contact_id).maybeSingle()).data ?? null) as Appt | null;
+        else if (manual) visit = ((await db.from("crm_appointments").select(APPT_COLS).eq("location_id", run.location_id).eq("contact_id", run.contact_id).in("status", ["showed", "confirmed", "booked"]).lte("end_at", new Date().toISOString()).order("end_at", { ascending: false }).limit(1).maybeSingle()).data ?? null) as Appt | null;
+        if (!manual && (!visit || !reviewDue(visit, new Date(), cfg))) return void await finish(db, runId, "skipped", "The visit changed before this ran, so nothing was sent.");
+      }
       let pick: { appt: Appt; stage: ApptStage } | null = null;
       if (def.kind === "appointment") {
         const r = await pickAppointment(db, run, manual, cfg);
@@ -340,6 +390,8 @@ export async function processRun(runId: string): Promise<void> {
         ? `Now: ${new Date().toISOString()}. Business time zone: ${cfg.tz}. This message is a ${pick.stage === "remind" ? "REMINDER" : pick.stage === "noshow" ? "NO-SHOW RECOVERY" : "CANCELLATION RECOVERY"}.\n<appointment>\nTitle: ${clip(pick.appt.title, 200)}\nCalendar: ${pick.appt.calendar_name ?? "unknown"}\nWhen: ${whenIn(pick.appt.start_at, cfg.tz)} (${cfg.tz})\nStatus: ${pick.appt.status}\n</appointment>${manual ? "\n(A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
         : def.kind === "follow_up"
         ? `Now: ${new Date().toISOString()}. ${manual && !facts.lastOutboundAt ? "A team member is testing you on this record; there has been no outreach yet, so write the first nudge as if there had." : `This is follow-up attempt ${Math.max(1, facts.unanswered ?? 1)} of ${cfg.max_touches}. Our last ${facts.lastOutboundKind ?? "message"} to them was ${day(facts.lastOutboundAt)}${facts.lastInboundAt ? `; they last wrote ${day(facts.lastInboundAt)}` : "; they have not written back"}.`}${manual ? " (A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
+        : def.kind === "reviews"
+        ? `Now: ${new Date().toISOString()}. ${visit ? `They visited for: ${clip(visit.title, 160)}${visit.calendar_name ? ` (${visit.calendar_name})` : ""}, on ${whenIn(visit.start_at, cfg.tz)} (${cfg.tz}).` : "A team member is testing you on this record; write the request as if they had just had a visit."}${manual ? " (A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
         : def.kind === "reactivation"
         ? `Now: ${new Date().toISOString()}. ${facts.status === "customer" ? "They are a past customer." : `Their status is ${facts.status}.`} We last had any contact with them about ${Math.round((Date.now() - new Date(lastTouch(facts)).getTime()) / 86400e3 / 7)} weeks ago (${day(lastTouch(facts))}).${facts.lastInboundAt ? ` They last wrote ${day(facts.lastInboundAt)}.` : ""}${manual ? " (A team member is testing you on this record; behave exactly as you would for a real win-back.)" : ""}`
         : def.kind === "missed_call"
@@ -380,6 +432,8 @@ export async function processRun(runId: string): Promise<void> {
         if (tool === "send_message") {
           const m = p.data as { channel: "sms" | "email"; subject: string | null; body: string };
           // One message only, and only on a channel this contact can actually receive.
+          // The review link is the whole point: make sure it is in the message, whatever the model wrote.
+          if (def.kind === "reviews" && cfg.review_link && !m.body.includes(cfg.review_link)) { m.body = `${m.body.trim()}\n${cfg.review_link}`; p.data = m as never; }
           if (sends++ > 0 || (m.channel === "sms" ? !canText(facts) : !canEmail(facts)) || (m.channel === "email" && !m.subject?.trim())) continue;
         }
         wanted.push({ tool, input: p.data as Row });

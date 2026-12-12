@@ -7,7 +7,7 @@ import { applyPack, createPosts, decideAction, saveAgent, testAgent, type AgentS
 export type ActionRow = { id: string; tool: string; title: string; detail: string | null; note: string | null; input: Record<string, unknown>; created_at: string; contactId: string | null; contactName: string; agentName: string; ago: string };
 export type AgentView = {
   kind: string; scope: "contact" | "business"; name: string; blurb: string; trigger: string; enabled: boolean; mode: "approve" | "auto";
-  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number; videos_per_week: number; quiet_days: number; max_touches: number; remind_hours: number; dormant_days: number; max_per_day: number; reactivate_lost: boolean };
+  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number; videos_per_week: number; quiet_days: number; max_touches: number; remind_hours: number; dormant_days: number; max_per_day: number; reactivate_lost: boolean; review_link: string; review_delay_hours: number };
 };
 export type RenderRow = { id: string; title: string; progress: number; queuedFor: number; status: string; ago: string };
 export type RunRow = { id: string; agentName: string; contactId: string | null; contactName: string; status: string; text: string | null; ago: string; trigger: string };
@@ -150,6 +150,8 @@ export function PackPicker({ packs, tz, open }: { packs: PackView[]; tz: string;
           <textarea id="pack_about" name="about" className="textarea" maxLength={600} placeholder="For example: Family-run plumbing in Austin. Same-day callouts, free quotes. Friendly and straight-talking." /></div>
         <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_book">Booking link</label>
           <input id="pack_book" name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" maxLength={300} /></div>
+        <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_review">Review link</label>
+          <input id="pack_review" name="review_link" className="input" inputMode="url" placeholder="https://g.page/r/… (needed to switch on Reviews)" maxLength={300} /></div>
         <div className="field"><label htmlFor="pack_from">Send between</label>
           <div className="row"><select id="pack_from" name="window_start" className="select" defaultValue={8} style={{ width: "auto" }}>{hours.slice(0, 24).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select>
             <span className="muted">and</span>
@@ -197,14 +199,22 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
         <div className="field"><label htmlFor={`${v.kind}_mode`}>Autonomy</label>
           <select id={`${v.kind}_mode`} name="mode" className="select" value={mode} onChange={(e) => setMode(e.target.value as "approve" | "auto")}>
             <option value="approve">Ask me first (recommended)</option><option value="auto">Send by itself</option></select></div>
-        {mode === "auto" && <div className="notice" style={{ gridColumn: "1 / -1" }}>{biz ? "It will schedule posts to your live accounts without anyone looking, in your business name. Anything with a [placeholder] still waits for you." : (v.kind === "reactivation" ? "It will text and email past customers without anyone looking, in your business name, up to your daily limit. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "appointment" ? "It will text and email people about their appointments without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "follow_up" ? "It will text and email people who went quiet without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : "It will text and email new leads without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone the team already contacted still waits for you.")}</div>}
-        {!biz && <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_book`}>Booking link</label>
+        {mode === "auto" && <div className="notice" style={{ gridColumn: "1 / -1" }}>{biz ? "It will schedule posts to your live accounts without anyone looking, in your business name. Anything with a [placeholder] still waits for you." : (v.kind === "reviews" ? "It will text and email customers asking for reviews without anyone looking, in your business name, up to your daily limit. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "reactivation" ? "It will text and email past customers without anyone looking, in your business name, up to your daily limit. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "appointment" ? "It will text and email people about their appointments without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "follow_up" ? "It will text and email people who went quiet without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : "It will text and email new leads without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone the team already contacted still waits for you.")}</div>}
+        {!biz && v.kind !== "reviews" && <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_book`}>Booking link</label>
           <input id={`${v.kind}_book`} name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" defaultValue={v.config.booking_link} maxLength={300} /></div>}
         {v.kind === "follow_up" && <>
           <div className="field"><label htmlFor={`${v.kind}_qd`}>Wait this many days of silence</label>
             <input id={`${v.kind}_qd`} name="quiet_days" type="number" min={1} max={14} className="input" defaultValue={v.config.quiet_days} /></div>
           <div className="field"><label htmlFor={`${v.kind}_mt`}>Follow up at most</label>
             <input id={`${v.kind}_mt`} name="max_touches" type="number" min={1} max={5} className="input" defaultValue={v.config.max_touches} /></div>
+        </>}
+        {v.kind === "reviews" && <>
+          <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_rl`}>Your review link</label>
+            <input id={`${v.kind}_rl`} name="review_link" className="input" inputMode="url" placeholder="https://g.page/r/… (your Google review link)" defaultValue={v.config.review_link} maxLength={300} /></div>
+          <div className="field"><label htmlFor={`${v.kind}_rd`}>Ask this many hours after the visit</label>
+            <input id={`${v.kind}_rd`} name="review_delay_hours" type="number" min={1} max={72} className="input" defaultValue={v.config.review_delay_hours} /></div>
+          <div className="field"><label htmlFor={`${v.kind}_rpd`}>Ask at most this many people a day</label>
+            <input id={`${v.kind}_rpd`} name="max_per_day" type="number" min={1} max={50} className="input" defaultValue={v.config.max_per_day} /></div>
         </>}
         {v.kind === "reactivation" && <>
           <div className="field"><label htmlFor={`${v.kind}_dd`}>Quiet for this many days</label>

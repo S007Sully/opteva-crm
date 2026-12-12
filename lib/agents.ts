@@ -25,11 +25,14 @@ export async function applyPack(_: AgentState, form: FormData): Promise<AgentSta
   if (link && !/^https?:\/\/\S+$/i.test(link)) return { error: "The booking link must start with http:// or https://." };
   const start = Number(form.get("window_start") || 8), end = Number(form.get("window_end") || 20);
   if (!(end > start)) return { error: "Sending hours must end after they start." };
-  const plan = planPack(pack, { about: String(form.get("about") ?? ""), booking_link: link, tz, window_start: start, window_end: end });
+  const review = String(form.get("review_link") ?? "").trim();
+  if (review && !/^https?:\/\/\S+$/i.test(review)) return { error: "The review link must start with http:// or https://." };
+  const plan = planPack(pack, { about: String(form.get("about") ?? ""), review_link: review, booking_link: link, tz, window_start: start, window_end: end });
   const sb = await supabaseServer();
   const { data: have } = await sb.from("crm_agents").select("kind, enabled, config").eq("location_id", ctx.current.id);
-  const kept: string[] = [], done: string[] = [];
+  const kept: string[] = [], done: string[] = [], waiting: string[] = [];
   for (const p of plan) {
+    if (p.missing) { waiting.push(`${AGENTS[p.kind].name} needs ${p.missing}`); continue; }
     const row = (have ?? []).find((a) => a.kind === p.kind);
     const custom = row && (row.enabled || String((row.config as { instructions?: string } | null)?.instructions ?? "").trim());
     if (custom) { kept.push(AGENTS[p.kind].name); continue; }
@@ -38,7 +41,7 @@ export async function applyPack(_: AgentState, form: FormData): Promise<AgentSta
     done.push(AGENTS[p.kind].name);
   }
   revalidatePath("/agents");
-  return { ok: `${PACKS[pack].name}: switched on ${done.join(", ") || "nothing new"}, asking you first.${kept.length ? ` Left ${kept.join(", ")} as you had it.` : ""}` };
+  return { ok: `${PACKS[pack].name}: switched on ${done.join(", ") || "nothing new"}, asking you first.${kept.length ? ` Left ${kept.join(", ")} as you had it.` : ""}${waiting.length ? ` Not switched on: ${waiting.join("; ")}. Add it and apply again.` : ""}` };
 }
 
 /** Save one agent's switch, autonomy and settings. Creates its row the first time. */
@@ -53,11 +56,13 @@ export async function saveAgent(_: AgentState, form: FormData): Promise<AgentSta
     weekly: form.get("weekly") === "on", posts_per_week: form.get("posts_per_week") || undefined, videos_per_week: form.get("videos_per_week") || undefined,
     quiet_days: form.get("quiet_days") || undefined, max_touches: form.get("max_touches") || undefined, remind_hours: form.get("remind_hours") || undefined,
     dormant_days: form.get("dormant_days") || undefined, max_per_day: form.get("max_per_day") || undefined, reactivate_lost: form.get("reactivate_lost") === "on",
+    review_link: form.get("review_link") ?? "", review_delay_hours: form.get("review_delay_hours") || undefined,
   });
   if (!cfg.success) return { error: "Check the sending hours, the numbers you entered and the length of your instructions." };
   if (!validTz(cfg.data.tz)) return { error: "That time zone is not recognised. Use a name like America/Chicago." };
   if (cfg.data.window_end <= cfg.data.window_start) return { error: "Sending hours must end after they start." };
   if (cfg.data.booking_link && !/^https?:\/\/\S+$/i.test(cfg.data.booking_link)) return { error: "The booking link must start with http:// or https://." };
+  if (cfg.data.review_link && !/^https?:\/\/\S+$/i.test(cfg.data.review_link)) return { error: "The review link must start with http:// or https://." };
   const mode = form.get("mode") === "auto" ? "auto" : "approve";
   const sb = await supabaseServer();
   const { error } = await sb.from("crm_agents").upsert({
