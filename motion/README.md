@@ -27,3 +27,14 @@ The spec is written by a model, so it is treated as untrusted. Text is escaped. 
 
 ## Not here yet
 Footage audio (footage is silent; the music bed is the only sound), voiceover mixing, a render queue and worker, and posting the finished video. Those are the next step.
+
+## Render worker
+
+Videos the Social agent plans are queued in `crm_render_jobs` (migration 0013). A long-running worker renders them:
+
+```bash
+npm run worker        # needs NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, CHROMIUM_PATH if Chromium is not the Playwright default
+docker build -f Dockerfile.worker -t opteva-render . && docker run --env-file .env opteva-render
+```
+
+Run one worker on any small VM or container host (Fly, Railway, Render). It uploads the MP4 and a poster to the public `motion` Storage bucket and moves the approval card from "Rendering" to ready. It cannot run on Vercel functions.

@@ -3,7 +3,7 @@ import { cronAuthorised } from "@/lib/cronAuth";
 import { sweepAgentRuns } from "@/lib/agents/runtime";
 
 // Vercel Cron calls this every minute. It is the safety net for runs the webhook queued but did not finish.
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {

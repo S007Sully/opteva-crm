@@ -1,14 +1,15 @@
 "use client";
 import Link from "next/link";
-import { useActionState, useState, useTransition } from "react";
+import { useActionState, useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { createPosts, decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
 
 export type ActionRow = { id: string; tool: string; title: string; detail: string | null; note: string | null; input: Record<string, unknown>; created_at: string; contactId: string | null; contactName: string; agentName: string; ago: string };
 export type AgentView = {
   kind: string; scope: "contact" | "business"; name: string; blurb: string; trigger: string; enabled: boolean; mode: "approve" | "auto";
-  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number };
+  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number; videos_per_week: number };
 };
+export type RenderRow = { id: string; title: string; progress: number; queuedFor: number; status: string; ago: string };
 export type RunRow = { id: string; agentName: string; contactId: string | null; contactName: string; status: string; text: string | null; ago: string; trigger: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -20,7 +21,8 @@ const fromLocal = (v: string) => { const d = new Date(v); return Number.isNaN(d.
 export function Approval({ a }: { a: ActionRow }) {
   const router = useRouter();
   const isMsg = a.tool === "send_message";
-  const isPost = a.tool === "publish_post";
+  const isVideo = a.tool === "publish_video";
+  const isPost = a.tool === "publish_post" || isVideo;
   const [body, setBody] = useState(String(a.input.body ?? ""));
   const [subject, setSubject] = useState(String(a.input.subject ?? ""));
   const [variants, setVariants] = useState((a.input.variants ?? []) as { platform: string; text: string }[]);
@@ -36,7 +38,7 @@ export function Approval({ a }: { a: ActionRow }) {
     if (d === "approve" && isPost) {
       const iso = fromLocal(when);
       if (!iso) { setMsg("Pick a date and time."); return; }
-      edit = { variants, image_url: image.trim() || null, schedule_at: iso };
+      edit = isVideo ? { variants, schedule_at: iso } : { variants, image_url: image.trim() || null, schedule_at: iso };
     }
     const r = await decideAction(a.id, d, edit).catch(() => ({ ok: false, message: "That did not go through." }));
     if (!r.ok) setMsg(r.message); else router.refresh();
@@ -52,25 +54,54 @@ export function Approval({ a }: { a: ActionRow }) {
         {email && <input className="input" aria-label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} />}
         <textarea className="textarea" aria-label="Message" value={body} onChange={(e) => setBody(e.target.value)} style={{ minHeight: email ? 130 : 70 }} />
       </>}
+      {isVideo && !!a.input.video_url && (
+        // eslint-disable-next-line jsx-a11y/media-has-caption
+        <video controls playsInline preload="metadata" poster={a.input.poster_url ? String(a.input.poster_url) : undefined} src={String(a.input.video_url)} style={{ width: "100%", maxWidth: 260, borderRadius: 10, background: "#000", aspectRatio: "9 / 16" }} />
+      )}
       {isPost && <>
         {variants.map((v, i) => (
           <div className="field" key={v.platform}>
             <label htmlFor={`${a.id}_${i}`} style={{ textTransform: "capitalize" }}>{v.platform}</label>
             <textarea id={`${a.id}_${i}`} className="textarea" value={v.text} onChange={(e) => setVariants(variants.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} style={{ minHeight: 90 }} />
           </div>))}
-        {!!a.input.image_idea && <p className="muted small" style={{ margin: 0 }}><strong>Image idea:</strong> {String(a.input.image_idea)}</p>}
+        {!isVideo && !!a.input.image_idea && <p className="muted small" style={{ margin: 0 }}><strong>Image idea:</strong> {String(a.input.image_idea)}</p>}
         <div className="form-grid" style={{ width: "100%" }}>
-          <div className="field"><label htmlFor={`${a.id}_img`}>Image link (optional, https://)</label><input id={`${a.id}_img`} className="input" inputMode="url" placeholder="https://…" value={image} onChange={(e) => setImage(e.target.value)} /></div>
+          {!isVideo && <div className="field"><label htmlFor={`${a.id}_img`}>Image link (optional, https://)</label><input id={`${a.id}_img`} className="input" inputMode="url" placeholder="https://…" value={image} onChange={(e) => setImage(e.target.value)} /></div>}
           <div className="field"><label htmlFor={`${a.id}_when`}>Post at (your time)</label><input id={`${a.id}_when`} type="datetime-local" className="input" value={when} onChange={(e) => setWhen(e.target.value)} /></div>
         </div>
       </>}
       {!isMsg && !isPost && <p className="muted" style={{ margin: 0 }}>{a.detail}</p>}
       {a.note && <span className="pill today" style={{ whiteSpace: "normal" }}>{a.note}</span>}
       <div className="row">
-        <button className="btn btn-primary btn-sm" disabled={busy || empty} onClick={() => decide("approve")}>{busy ? "Working…" : isPost ? "Approve and schedule" : isMsg ? (email ? "Approve and send email" : "Approve and send text") : "Approve"}</button>
+        <button className="btn btn-primary btn-sm" disabled={busy || empty} onClick={() => decide("approve")}>{busy ? "Working…" : isVideo ? "Approve video and schedule" : isPost ? "Approve and schedule" : isMsg ? (email ? "Approve and send email" : "Approve and send text") : "Approve"}</button>
         <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide("dismiss")}>Dismiss</button>
         {msg && <span role="alert" className="small err-text">{msg}</span>}
       </div>
+    </div>
+  );
+}
+
+/** Videos being made. Refreshes itself until they are ready, so the card appears without a reload. */
+export function Rendering({ rows }: { rows: RenderRow[] }) {
+  const router = useRouter();
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, start] = useTransition();
+  useEffect(() => {
+    if (!rows.length) return;
+    const t = setInterval(() => router.refresh(), 5000);
+    return () => clearInterval(t);
+  }, [rows.length, router]);
+  if (!rows.length) return null;
+  const say = (r: RenderRow) => r.status === "failed" ? "Failed" : r.status === "queued" ? (r.queuedFor > 3 ? "Waiting for a render worker. Is it running?" : "In the queue") : `Rendering… ${r.progress}%`;
+  return (
+    <div className="card">
+      <h2><span>Making videos</span><span className="pill today">{rows.length}</span></h2>
+      <div className="list">{rows.map((r) => (
+        <div className="list-item" key={r.id}>
+          <div className="body"><strong>{r.title}</strong><p className="muted small" style={{ margin: 0 }}>{say(r)} · started {r.ago}</p></div>
+          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => start(async () => { const x = await decideAction(r.id, "dismiss").catch(() => ({ ok: false, message: "That did not go through." })); if (!x.ok) setMsg(x.message); else router.refresh(); })}>Cancel</button>
+        </div>))}</div>
+      {msg && <span role="alert" className="small err-text">{msg}</span>}
     </div>
   );
 }
@@ -85,12 +116,13 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
   const [contact, setContact] = useState("");
   const [brief, setBrief] = useState("");
   const [count, setCount] = useState(v.config.posts_per_week);
+  const [vids, setVids] = useState(v.config.videos_per_week);
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [testing, startTest] = useTransition();
   const biz = v.scope === "business";
   const test = () => startTest(async () => {
     setTestMsg(null);
-    const r = await (biz ? createPosts(brief, count) : testAgent(v.kind, contact)).catch(() => ({ ok: false, message: "That did not finish." }));
+    const r = await (biz ? createPosts(brief, count, vids) : testAgent(v.kind, contact)).catch(() => ({ ok: false, message: "That did not finish." }));
     setTestMsg({ ok: r.ok, text: r.message });
     router.refresh();
   });
@@ -114,6 +146,8 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
             <label className="row" style={{ fontWeight: 400, color: "var(--ink)" }}><input id={`${v.kind}_wk`} type="checkbox" name="weekly" defaultChecked={v.config.weekly} /> Plan the week's posts on its own</label></div>
           <div className="field"><label htmlFor={`${v.kind}_ppw`}>Posts per week</label>
             <input id={`${v.kind}_ppw`} name="posts_per_week" type="number" min={1} max={14} className="input" defaultValue={v.config.posts_per_week} /></div>
+          <div className="field"><label htmlFor={`${v.kind}_vpw`}>Videos per week (0 = none)</label>
+            <input id={`${v.kind}_vpw`} name="videos_per_week" type="number" min={0} max={5} className="input" defaultValue={v.config.videos_per_week} /></div>
         </>}
         <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_ins`}>Your instructions</label>
           <textarea id={`${v.kind}_ins`} name="instructions" className="textarea" maxLength={2000} defaultValue={v.config.instructions}
@@ -133,8 +167,9 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
         {biz ? <>
           <textarea className="textarea" aria-label="What should the posts be about?" placeholder="What should the posts be about? Leave it empty to use your brand profile and instructions." value={brief} onChange={(e) => setBrief(e.target.value)} maxLength={3000} style={{ flexBasis: "100%", minHeight: 64 }} />
           <label className="row small muted">Posts <input type="number" min={1} max={14} className="input" value={count} onChange={(e) => setCount(Number(e.target.value) || 1)} style={{ width: 70 }} /></label>
+          <label className="row small muted">of which videos <input type="number" min={0} max={5} className="input" value={vids} onChange={(e) => setVids(Math.max(0, Number(e.target.value) || 0))} style={{ width: 70 }} /></label>
           <button type="button" className="btn btn-primary btn-sm" disabled={testing} onClick={test}>{testing ? "Writing…" : "Create posts now"}</button>
-          <span className="muted small" style={{ flexBasis: "100%" }}>Nothing is published. Each post appears above for you to read, reword and schedule. It writes for the accounts you have connected in GHL.</span>
+          <span className="muted small" style={{ flexBasis: "100%" }}>Nothing is published. Each post appears above for you to read, reword and schedule. Videos take a few minutes to render and always need your approval. It writes for the accounts you have connected in GHL.</span>
         </> : <>
           <select className="select" aria-label="Try it on a contact" value={contact} onChange={(e) => setContact(e.target.value)} style={{ flex: 1, minWidth: 180 }}>
             <option value="">Try it on a contact…</option>{contacts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>

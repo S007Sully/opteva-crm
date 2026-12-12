@@ -7,7 +7,10 @@ import { BETAS, MODEL } from "../model";
 import { deliver } from "../send";
 import { listAccounts, normPlatform, publishPost } from "../social";
 import { supabaseAdmin } from "../supabase/server";
-import { ActionInput, AGENTS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, weekKey, type ActionTool, type AgentConfig, type AgentDef, type Facts } from "./defs";
+import { brandFromProfile } from "../../motion/brand";
+import { enqueueRender } from "../render/jobs";
+import { planVideoSpec } from "./videoPlanner";
+import { ActionInput, AGENTS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentDef, type Facts } from "./defs";
 
 /**
  * The agent runtime: queue a run, let the model decide, then either wait for a person or act.
@@ -92,7 +95,7 @@ export async function sweepAgentRuns(budgetMs = 30_000) {
   const deadline = Date.now() + budgetMs;
   // A run still "running" after five minutes died. Whatever it already did is in crm_agent_actions; it is not retried.
   const dead = await db.from("crm_agent_runs").update({ status: "failed", error: "Interrupted. Check what it already did before trying again.", finished_at: new Date().toISOString() })
-    .eq("status", "running").lt("started_at", new Date(Date.now() - 5 * 60_000).toISOString()).select("id");
+    .eq("status", "running").lt("started_at", new Date(Date.now() - 8 * 60_000).toISOString()).select("id");
   const planned = await startWeeklyPlans(db).catch(() => [] as string[]);
   // Queued for 20 seconds or more means the webhook's own pass did not pick it up. Weekly plans start right away.
   const { data: due } = await db.from("crm_agent_runs").select("id").eq("status", "queued").lt("created_at", new Date(Date.now() - 20_000).toISOString()).order("created_at").limit(10);
@@ -129,13 +132,15 @@ export async function processRun(runId: string): Promise<void> {
     const { data: loc } = await db.from("locations").select("clinic_name").eq("id", run.location_id).maybeSingle();
     const biz = loc?.clinic_name ?? "the business";
     const ai = new Anthropic();
-    const ask = (system: string, user: string, maxTokens: number, effort: "low" | "medium") => ai.beta.messages.create({
+    const ask = (system: string, user: string, maxTokens: number, effort: "low" | "medium", omit: string[] = []) => ai.beta.messages.create({
       model: MODEL, max_tokens: maxTokens, betas: BETAS, fallbacks: "default", system, messages: [{ role: "user", content: user }],
-      tools: def.tools.map((t) => TOOLS[t]), tool_choice: { type: "any" }, output_config: { effort },
+      tools: def.tools.filter((t) => !omit.includes(t)).map((t) => TOOLS[t]), tool_choice: { type: "any" }, output_config: { effort },
     });
+    const create = (p: Record<string, unknown>) => ai.beta.messages.create({ model: MODEL, betas: BETAS, fallbacks: "default", ...p } as never) as Promise<Anthropic.Beta.BetaMessage>;
 
     let wanted: { tool: ActionTool; input: Row }[] = [];
     let nothing = "";
+    let extra = "";
     let name = biz;
     const reason = (b: Anthropic.Beta.BetaContentBlock) => clip(String((b as { input?: Row }).input?.reason ?? ""), 300) || "No action needed.";
 
@@ -168,13 +173,14 @@ export async function processRun(runId: string): Promise<void> {
         wanted.push({ tool, input: p.data as Row });
       }
     } else {
-      wanted = await planPosts({ db, run, cfg, def, biz, ask, nothing: (t) => { nothing = t; } }).then((r) => {
-        if ("fail" in r) throw new Failure(r.fail);
-        return r.wanted;
-      });
+      const r = await planPosts({ db, run, cfg, def, biz, ask, create, nothing: (t) => { nothing = t; } });
+      if ("fail" in r) throw new Failure(r.fail);
+      wanted = r.wanted;
+      if (r.notes.length) nothing = [nothing, ...r.notes].filter(Boolean).join(" ");
+      extra = r.notes.join(" ");
     }
     if (!wanted.length) return void await finish(db, runId, "done", nothing ? `No action: ${nothing}` : "The agent chose not to act.");
-    await commit({ db, run, agent, cfg, base, wanted, auto: agent.mode === "auto" && !manual, name });
+    await commit({ db, run, agent, cfg, base, wanted, auto: agent.mode === "auto" && !manual, name, extra });
   } catch (e) {
     await finish(db, runId, "failed", e instanceof Failure ? e.message : explain(e));
   }
@@ -183,7 +189,7 @@ export async function processRun(runId: string): Promise<void> {
 class Failure extends Error {}
 
 /** The social agent's thinking: what is connected, what was posted lately, what the brand sounds like. Returns the posts to propose. */
-async function planPosts(a: { db: Db; run: Row; cfg: AgentConfig; def: AgentDef; biz: string; ask: (system: string, user: string, maxTokens: number, effort: "low" | "medium") => Promise<Anthropic.Beta.BetaMessage>; nothing: (t: string) => void }): Promise<{ wanted: { tool: ActionTool; input: Row }[] } | { fail: string }> {
+async function planPosts(a: { db: Db; run: Row; cfg: AgentConfig; def: AgentDef; biz: string; ask: (system: string, user: string, maxTokens: number, effort: "low" | "medium", omit?: string[]) => Promise<Anthropic.Beta.BetaMessage>; create: (p: Record<string, unknown>) => Promise<Anthropic.Beta.BetaMessage>; nothing: (t: string) => void }): Promise<{ wanted: { tool: ActionTool; input: Row }[]; notes: string[] } | { fail: string }> {
   const { db, run, cfg, def, biz } = a;
   const acc = await listAccounts(run.location_id);
   if (!acc.ok) return { fail: acc.error };
@@ -199,40 +205,64 @@ async function planPosts(a: { db: Db; run: Row; cfg: AgentConfig; def: AgentDef;
   const brand = [line("Industry", v.industry), line("Audience", v.audience), line("Brand voice", v.brandVoice, 1500), line("Goals", b?.goals ?? v.goals), line("Website", v.website),
     line("Content pillars", b?.pillars, 1200), line("Never use these phrases", (b?.banned_phrases ?? []).join("; ")), line("Notes", b?.notes, 4000)].filter(Boolean).join("\n");
 
-  const input = (run.input ?? {}) as { brief?: string; count?: number };
+  const input = (run.input ?? {}) as { brief?: string; count?: number; videos?: number };
   const count = Math.min(14, Math.max(1, Math.round(Number(input.count) || cfg.posts_per_week)));
+  const vids = Math.max(0, Math.min(count, Math.round(Number(input.videos ?? cfg.videos_per_week) || 0)));
   const lp = localParts(new Date(), cfg.tz);
   const seen = (recent.data ?? []).map((r) => `- ${clip(((r.input as Row)?.variants?.[0]?.text as string) ?? "", 140)}`).join("\n");
   const user = [
     `Business time zone: ${cfg.tz}. Right now it is ${lp.weekday} ${lp.y}-${String(lp.m).padStart(2, "0")}-${String(lp.d).padStart(2, "0")}, hour ${lp.hour}. Today is ${new Date().toISOString()}.`,
     `Connected platforms: ${platforms.join(", ")}.`,
-    `Make ${count} post${count === 1 ? "" : "s"}, spread over the next ${count <= 7 ? 7 : 14} days.`,
+    `Make ${count} post${count === 1 ? "" : "s"}, spread over the next ${count <= 7 ? 7 : 14} days.${vids ? ` ${vids} of them are videos: use video_post for those and publish_post for the other ${count - vids}.` : ""}`,
     `<brief>\n${clip(input.brief, 3000) || "No specific brief. Draw on the brand profile and the owner's instructions."}\n</brief>`,
     `<recent_posts>\n${seen || "(none yet)"}\n</recent_posts>`,
-    "Plan the posts. Use publish_post once per post.",
+    vids ? "Plan the posts. Use publish_post or video_post once per post." : "Plan the posts. Use publish_post once per post.",
   ].join("\n\n");
-  const res = await a.ask(def.system(biz, cfg, brand), user, 12000, "medium");
+  const res = await a.ask(def.system(biz, cfg, brand), user, 12000, "medium", vids ? [] : ["video_post"]);
   if (res.stop_reason === "refusal") return { fail: "The AI declined to write these posts." };
 
   const wanted: { tool: ActionTool; input: Row }[] = [];
+  const notes: string[] = [];
   const have = new Set(platforms);
   const soon = Date.now() + 10 * 60_000;
+  const clean = (variants: { platform: string; text: string }[]) => {
+    // Only networks that are actually connected, and one version each.
+    const seenP = new Set<string>();
+    return variants.filter((x) => { const n = normPlatform(x.platform); if (!have.has(n) || seenP.has(n)) return false; seenP.add(n); return true; });
+  };
+  const videoJobs: { brief: string; schedule_at: string; variants: { platform: string; text: string }[] }[] = [];
   for (const blk of res.content) {
     if (blk.type !== "tool_use") continue;
     if (blk.name === "do_nothing") { a.nothing(clip(String((blk.input as Row)?.reason ?? ""), 300) || "No posts needed."); continue; }
-    if (blk.name !== "publish_post" || wanted.length >= count) continue;
+    if (blk.name === "video_post") {
+      if (!vids || videoJobs.length >= vids || wanted.length + videoJobs.length >= count) continue;
+      const p = VideoRequest.safeParse(blk.input);
+      if (!p.success || new Date(p.data.schedule_at).getTime() < soon) continue;
+      const variants = clean(p.data.variants);
+      if (variants.length) videoJobs.push({ brief: p.data.video_brief, schedule_at: p.data.schedule_at, variants });
+      continue;
+    }
+    if (blk.name !== "publish_post" || wanted.length + videoJobs.length >= count) continue;
     const p = ActionInput.publish_post.safeParse(blk.input);
     if (!p.success || new Date(p.data.schedule_at).getTime() < soon) continue;
-    // Only networks that are actually connected, and one version each.
-    const seenP = new Set<string>();
-    const variants = p.data.variants.filter((x) => { const n = normPlatform(x.platform); if (!have.has(n) || seenP.has(n)) return false; seenP.add(n); return true; });
+    const variants = clean(p.data.variants);
     if (variants.length) wanted.push({ tool: "publish_post", input: { ...p.data, variants } });
   }
-  return { wanted };
+  if (videoJobs.length) {
+    const brand = brandFromProfile(biz, v);
+    // Each video is its own small planning loop; run them side by side.
+    const plans = await Promise.all(videoJobs.map((j) => planVideoSpec({ create: a.create, biz, brief: j.brief, brand, instructions: cfg.instructions }).catch(() => ({ ok: false as const, error: "The video planner hit an error." }))));
+    plans.forEach((pl, i) => {
+      const j = videoJobs[i];
+      if (pl.ok) wanted.push({ tool: "publish_video", input: { video_brief: j.brief, schedule_at: j.schedule_at, variants: j.variants, spec: pl.spec, video_url: null, poster_url: null } });
+      else notes.push(`Skipped a video: ${pl.error}`);
+    });
+  }
+  return { wanted, notes };
 }
 
 /** Record what the agent wants to do. Internal things happen now; anything outward waits for a person unless auto mode allows it. */
-async function commit(a: { db: Db; run: Row; agent: Row; cfg: AgentConfig; base: Base; wanted: { tool: ActionTool; input: Row }[]; auto: boolean; name: string }) {
+async function commit(a: { db: Db; run: Row; agent: Row; cfg: AgentConfig; base: Base; wanted: { tool: ActionTool; input: Row }[]; auto: boolean; name: string; extra?: string }) {
   const { db, run, agent, cfg, base, auto, name } = a;
   // Internal actions first, so a task exists even if the message is still waiting.
   const wanted = [...a.wanted].sort((x, y) => Number(OUTBOUND.includes(x.tool)) - Number(OUTBOUND.includes(y.tool)));
@@ -247,6 +277,17 @@ async function commit(a: { db: Db; run: Row; agent: Row; cfg: AgentConfig; base:
       else if (w.tool === "send_message" && !inSendWindow(cfg)) hold = `Outside sending hours (${hour(cfg.window_start)} to ${hour(cfg.window_end)}). Approve to send now.`;
       else if (w.tool === "send_message" && run.contact_id && (await loadFacts(db, run.contact_id))!.outbound > 0) hold = "The team contacted them while the agent was thinking.";
     }
+    // A video always waits for a person: nobody has watched it yet. It is not ready to approve until the worker has rendered it.
+    if (w.tool === "publish_video") {
+      const { data: act } = await db.from("crm_agent_actions").insert({
+        ...base, run_id: run.id, agent_id: agent.id, contact_id: null, tool: w.tool, input: w.input, title, detail, status: "rendering", auto: false, note: "Rendering the video.",
+      }).select("*").single();
+      if (!act) continue;
+      const job = await enqueueRender(db, { ...base, action_id: act.id, spec: (w.input as Row).spec });
+      if (!job) { await db.from("crm_agent_actions").update({ status: "failed", result: "Could not queue the render.", note: null }).eq("id", act.id); summary.push(`${title} failed to queue`); }
+      else summary.push(`${title} (rendering)`);
+      continue;
+    }
     const goNow = !outbound || (auto && !hold);
     const { data: act } = await db.from("crm_agent_actions").insert({
       ...base, run_id: run.id, agent_id: agent.id, contact_id: run.contact_id, tool: w.tool, input: w.input, title, detail,
@@ -260,7 +301,7 @@ async function commit(a: { db: Db; run: Row; agent: Row; cfg: AgentConfig; base:
       summary.push(r.ok ? title : `${title} failed: ${r.message}`);
     } else summary.push(`${title} (waiting for approval)`);
   }
-  await finish(db, run.id, "done", summary.join(". "));
+  await finish(db, run.id, "done", [...summary, a.extra ?? ""].filter(Boolean).join(". "));
 }
 
 function explain(e: unknown) {
@@ -279,6 +320,10 @@ export function describe(tool: ActionTool, i: Row, name: string): [string, strin
       const v = (i.variants ?? []) as { platform: string; text: string }[];
       return [`Post to ${v.map((x) => x.platform).join(", ")}`, `${v.map((x) => `${x.platform}: ${x.text}`).join("\n\n")}${i.image_idea ? `\n\nImage idea: ${i.image_idea}` : ""}\n\nScheduled ${i.schedule_at}`];
     }
+    case "publish_video": {
+      const v = (i.variants ?? []) as { platform: string; text: string }[];
+      return [`Video post to ${v.map((x) => x.platform).join(", ")}`, `${v.map((x) => `${x.platform}: ${x.text}`).join("\n\n")}\n\nVideo: ${i.video_brief}\n\nScheduled ${i.schedule_at}`];
+    }
   }
 }
 
@@ -291,6 +336,11 @@ export async function executeAction(db: Db, a: Row, userId: string | null): Prom
   const i = p.data as Row;
   const base: Base = { agency_id: a.agency_id, location_id: a.location_id };
   // The one action that is about the business, not a contact.
+  if (tool === "publish_video") {
+    if (!i.video_url) return { ok: false, message: "The video is not ready yet." };
+    if (new Date(i.schedule_at).getTime() < Date.now() - 60_000) return { ok: false, message: "The scheduled time has passed. Pick a time in the future." };
+    return publishPost(a.location_id, { image_url: null, video_url: i.video_url, schedule_at: i.schedule_at, variants: i.variants }).catch(() => ({ ok: false, message: "That did not go through." }));
+  }
   if (tool === "publish_post") {
     if (new Date(i.schedule_at).getTime() < Date.now() - 60_000) return { ok: false, message: "The scheduled time has passed. Pick a time in the future." };
     return publishPost(a.location_id, { image_url: i.image_url, schedule_at: i.schedule_at, variants: i.variants }).catch(() => ({ ok: false, message: "That did not go through." }));

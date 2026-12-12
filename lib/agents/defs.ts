@@ -18,6 +18,8 @@ export const Config = z.object({
   // Social agent: plan a week of posts every Monday morning on its own, and how many.
   weekly: z.boolean().default(false),
   posts_per_week: z.coerce.number().int().min(1).max(14).default(5),
+  // How many of them are short videos (rendered from the motion library). 0 turns video off.
+  videos_per_week: z.coerce.number().int().min(0).max(5).default(0),
 });
 export type AgentConfig = z.infer<typeof Config>;
 export const defaultConfig = (): AgentConfig => Config.parse({});
@@ -55,6 +57,15 @@ export const ActionInput = {
   create_task: z.object({ title: z.string().trim().min(1).max(200), due_in_days: z.number().int().min(0).max(30) }),
   add_note: z.object({ body: z.string().trim().min(1).max(2000) }),
   // One post idea, written once per platform it suits. Not about any contact.
+  // A post whose picture is a rendered video. Starts as 'rendering'; the worker attaches video_url when the MP4 is ready.
+  publish_video: z.object({
+    video_brief: z.string().trim().min(8).max(1500),
+    schedule_at: z.string().datetime({ offset: true }),
+    variants: z.array(z.object({ platform: z.string().trim().min(1).max(30), text: z.string().trim().min(1).max(3000) })).min(1).max(6),
+    spec: z.record(z.string(), z.unknown()),
+    video_url: z.string().trim().max(500).regex(/^https:\/\/\S+$/i).nullable().default(null),
+    poster_url: z.string().trim().max(500).regex(/^https:\/\/\S+$/i).nullable().default(null),
+  }),
   publish_post: z.object({
     image_idea: z.string().trim().max(400).default(""),
     image_url: z.string().trim().max(500).regex(/^https:\/\/\S+$/i).nullable().default(null),
@@ -64,9 +75,13 @@ export const ActionInput = {
 } as const;
 export type ActionTool = keyof typeof ActionInput;
 /** Reaches a real person outside the business. These wait for a person unless the agent is in auto mode. Everything else is internal and runs at once. */
-export const OUTBOUND: readonly ActionTool[] = ["send_message", "publish_post"];
+export const OUTBOUND: readonly ActionTool[] = ["send_message", "publish_post", "publish_video"];
+/** What the model writes when it wants a video post. The video itself is planned in a second step. */
+export const VideoRequest = z.object({
+  video_brief: ActionInput.publish_video.shape.video_brief, schedule_at: ActionInput.publish_video.shape.schedule_at, variants: ActionInput.publish_video.shape.variants,
+});
 /** The words a person will read, for checks that apply to any outbound action. */
-export const outboundText = (tool: ActionTool, input: Record<string, any>) => tool === "publish_post" ? (input.variants ?? []).map((v: { text: string }) => v.text).join("\n") : String(input.body ?? "");
+export const outboundText = (tool: ActionTool, input: Record<string, any>) => tool === "publish_post" || tool === "publish_video" ? (input.variants ?? []).map((v: { text: string }) => v.text).join("\n") : String(input.body ?? "");
 
 const S = { type: "string" } as const, N = { type: ["string", "null"] } as const;
 const tool = (name: string, description: string, properties: Record<string, unknown>): Anthropic.Beta.BetaTool => ({
@@ -78,6 +93,10 @@ export const TOOLS: Record<string, Anthropic.Beta.BetaTool> = {
   add_note: tool("add_note", "Add a short internal note to this contact's timeline for the team.", { body: S }),
   publish_post: tool("publish_post", "Schedule one post. variants has one entry per platform it suits, each rewritten for that platform. schedule_at is a future ISO 8601 time with offset. image_idea is one sentence describing the picture, or an empty string for a text-only post.", {
     image_idea: S, schedule_at: S,
+    variants: { type: "array", items: { type: "object", properties: { platform: S, text: S }, required: ["platform", "text"], additionalProperties: false } },
+  }),
+  video_post: tool("video_post", "Schedule one short video post. Same variants and schedule_at as publish_post, plus video_brief: 2 to 4 sentences saying what the video shows and says, in order, using only facts from the brief or brand profile. The video is a 15 to 30 second graphics video with text on screen. Do not describe footage, people or voiceover.", {
+    video_brief: S, schedule_at: S,
     variants: { type: "array", items: { type: "object", properties: { platform: S, text: S }, required: ["platform", "text"], additionalProperties: false } },
   }),
   do_nothing: tool("do_nothing", "Take no action. Use when nothing should be sent, with the reason.", { reason: S }),
@@ -142,7 +161,7 @@ export const AGENTS: Record<AgentKind, AgentDef> = {
     name: "Social media",
     blurb: "Plans and writes a week of posts in your brand voice, one version per network, and schedules them to every account you have connected. You approve each post first.",
     trigger: "You ask for posts, or every Monday morning if you turn on the weekly plan.",
-    tools: ["publish_post", "do_nothing"],
+    tools: ["publish_post", "video_post", "do_nothing"],
     dedupe: (k) => k,
     eligible: () => null,
     system: (biz, cfg, brand) => [
@@ -150,6 +169,7 @@ export const AGENTS: Record<AgentKind, AgentDef> = {
       "Rules:",
       "- Make exactly the number of posts you are asked for, each as one publish_post call, spread across the days given, at sensible times (weekday mornings or lunchtime unless the owner says otherwise). Every schedule_at is in the future, ISO 8601 with the offset for the business's time zone.",
       "- Each post has one variant per platform it suits, rewritten for that platform, not copied. Instagram: up to 2200 characters, hashtags at the end. LinkedIn: professional, at most 3 hashtags. Facebook: conversational. TikTok and YouTube: short caption. Google Business: under 1500 characters with one clear call to action. Use only platforms from the connected list.",
+      cfg.videos_per_week > 0 ? "- When you are told some of the posts are videos, make those with video_post instead of publish_post. Videos need a video_brief that stands on its own: the hook, the points in order, the closing action. Only facts from the brief or brand profile appear in a video." : "",
       "- Give each post an image_idea: one sentence a designer could follow. Use an empty string when text alone is better.",
       "- Vary the angle across the week: a tip, a story, a result the brand profile gives you, a question, an offer only if the brief gives one. Never repeat or closely echo a recent post.",
       "- Never invent prices, statistics, testimonials, guarantees, results, dates or offers that are not in the brand profile or the brief. Where a fact is needed and you do not have it, write a bracketed placeholder such as [price]; a person fills it in before it goes out.",

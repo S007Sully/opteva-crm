@@ -33,7 +33,7 @@ const mime = (url: string) => {
 };
 
 /** Schedule one post: one GHL call per platform, because each platform gets its own wording. */
-export async function publishPost(loc: string, input: { image_url: string | null; schedule_at: string; variants: { platform: string; text: string }[] }): Promise<{ ok: boolean; message: string }> {
+export async function publishPost(loc: string, input: { image_url: string | null; video_url?: string | null; schedule_at: string; variants: { platform: string; text: string }[] }): Promise<{ ok: boolean; message: string }> {
   const acc = await listAccounts(loc);
   if (!acc.ok) return { ok: false, message: acc.error };
   const done: string[] = []; const failed: string[] = [];
@@ -43,7 +43,7 @@ export async function publishPost(loc: string, input: { image_url: string | null
     if (!ids.length) { failed.push(`${v.platform} (no connected account)`); continue; }
     const res = await ghl<any>(loc, "POST", (g) => `/social-media-posting/${g}/posts`, {
       accountIds: ids, type: "post", summary: v.text, scheduleDate: input.schedule_at,
-      ...(input.image_url ? { media: [{ url: input.image_url, type: mime(input.image_url) }] } : {}),
+      ...(input.video_url ? { media: [{ url: input.video_url, type: "video/mp4" }] } : input.image_url ? { media: [{ url: input.image_url, type: mime(input.image_url) }] } : {}),
     });
     (res.ok ? done : failed).push(res.ok ? v.platform : `${v.platform} (${res.reason})`);
   }

@@ -1,0 +1,11 @@
+# Render worker for the motion library. Build from the repo root:
+#   docker build -f Dockerfile.worker -t opteva-render .
+#   docker run -e NEXT_PUBLIC_SUPABASE_URL=... -e SUPABASE_SERVICE_ROLE_KEY=... opteva-render
+# Base image must match the playwright-core version in package.json (1.66.0).
+FROM mcr.microsoft.com/playwright:v1.66.0-noble
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+CMD ["npx", "tsx", "motion/worker.ts"]

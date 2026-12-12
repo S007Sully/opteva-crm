@@ -18,7 +18,7 @@ export async function saveAgent(_: AgentState, form: FormData): Promise<AgentSta
   const cfg = Config.safeParse({
     instructions: form.get("instructions") ?? "", booking_link: form.get("booking_link") ?? "", tz: form.get("tz") || undefined,
     window_start: form.get("window_start") || undefined, window_end: form.get("window_end") || undefined,
-    weekly: form.get("weekly") === "on", posts_per_week: form.get("posts_per_week") || undefined,
+    weekly: form.get("weekly") === "on", posts_per_week: form.get("posts_per_week") || undefined, videos_per_week: form.get("videos_per_week") || undefined,
   });
   if (!cfg.success) return { error: "Check the sending hours, the number of posts and the length of your instructions." };
   if (!validTz(cfg.data.tz)) return { error: "That time zone is not recognised. Use a name like America/Chicago." };
@@ -49,7 +49,9 @@ export async function decideAction(actionId: string, decision: "approve" | "dism
   const now = new Date().toISOString();
 
   if (decision === "dismiss") {
-    const { data } = await db.from("crm_agent_actions").update({ status: "dismissed", decided_by: ctx.userId, decided_at: now }).eq("id", actionId).eq("status", "pending").select("id");
+    const { data } = await db.from("crm_agent_actions").update({ status: "dismissed", decided_by: ctx.userId, decided_at: now }).eq("id", actionId).in("status", ["pending", "rendering"]).select("id");
+    // A video nobody wants any more should not use the worker: take it out of the queue if it has not started.
+    if (data?.length) await db.from("crm_render_jobs").update({ status: "failed", error: "Cancelled.", finished_at: now }).eq("action_id", actionId).eq("status", "queued");
     revalidatePath("/agents");
     return data?.length ? { ok: true, message: "Dismissed." } : { ok: false, message: "Someone already handled that one." };
   }
@@ -57,8 +59,8 @@ export async function decideAction(actionId: string, decision: "approve" | "dism
   // A person may reword what an agent drafted. Only the fields a person should change are taken from the edit; everything is validated again.
   let input = seen.input as Record<string, unknown>;
   const tool = seen.tool as keyof typeof ActionInput;
-  if (edit && (tool === "send_message" || tool === "publish_post")) {
-    const allowed = tool === "send_message" ? ["subject", "body"] : ["variants", "image_url", "schedule_at"];
+  if (edit && (tool === "send_message" || tool === "publish_post" || tool === "publish_video")) {
+    const allowed = tool === "send_message" ? ["subject", "body"] : tool === "publish_video" ? ["variants", "schedule_at"] : ["variants", "image_url", "schedule_at"];
     const merged = { ...input, ...Object.fromEntries(Object.entries(edit).filter(([k]) => allowed.includes(k))) };
     const p = ActionInput[tool].safeParse(merged);
     if (!p.success) return { ok: false, message: tool === "send_message" ? "That message is empty or too long." : "Check the post text, the image link (it must start with https://) and the time." };
@@ -73,7 +75,7 @@ export async function decideAction(actionId: string, decision: "approve" | "dism
     }
     input = p.data as Record<string, unknown>;
   }
-  if (tool === "publish_post" && new Date(String(input.schedule_at)).getTime() < Date.now() - 60_000) return { ok: false, message: "That time has passed. Pick a time in the future." };
+  if ((tool === "publish_post" || tool === "publish_video") && new Date(String(input.schedule_at)).getTime() < Date.now() - 60_000) return { ok: false, message: "That time has passed. Pick a time in the future." };
   const { data: claimed } = await db.from("crm_agent_actions").update({ status: "executing", input, decided_by: ctx.userId, decided_at: now }).eq("id", actionId).eq("status", "pending").select("*").maybeSingle();
   if (!claimed) return { ok: false, message: "Someone already handled that one." };
   const r = await executeAction(db, claimed, ctx.userId);
@@ -106,16 +108,17 @@ export async function testAgent(kind: string, contactId: string): Promise<{ ok: 
 
 
 /** Ask the social agent for posts right now. Nothing is published: each post lands in the approvals queue. */
-export async function createPosts(brief: string, count: number): Promise<{ ok: boolean; message: string }> {
+export async function createPosts(brief: string, count: number, videos = 0): Promise<{ ok: boolean; message: string }> {
   const ctx = await getContext();
   if (!ctx.current || !ctx.canWrite) return { ok: false, message: "Your access is read-only." };
   const n = Math.min(14, Math.max(1, Math.round(Number(count) || 5)));
+  const v = Math.min(n, 5, Math.max(0, Math.round(Number(videos) || 0)));
   const sb = await supabaseServer();
   await sb.from("crm_agents").upsert({ agency_id: ctx.current.agency_id, location_id: ctx.current.id, kind: "social", config: Config.parse({}) }, { onConflict: "location_id,kind", ignoreDuplicates: true });
   const { data: agent } = await sb.from("crm_agents").select("id, agency_id, location_id").eq("location_id", ctx.current.id).eq("kind", "social").maybeSingle();
   if (!agent) return { ok: false, message: "Could not set up the agent." };
   const db = supabaseAdmin();
-  const runId = await enqueueManual(db, agent, null, { brief: String(brief ?? "").slice(0, 3000), count: n });
+  const runId = await enqueueManual(db, agent, null, { brief: String(brief ?? "").slice(0, 3000), count: n, videos: v });
   if (!runId) return { ok: false, message: "Could not start that." };
   await processRun(runId);
   const { data: run } = await db.from("crm_agent_runs").select("status, summary, error").eq("id", runId).maybeSingle();

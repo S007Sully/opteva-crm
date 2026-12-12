@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "motion": "tsx motion/cli.ts"
+    "motion": "tsx motion/cli.ts",
+    "worker": "tsx motion/worker.ts"
   },
   "keywords": [],
   "author": "",
