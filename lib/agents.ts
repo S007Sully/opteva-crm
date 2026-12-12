@@ -19,7 +19,7 @@ export async function saveAgent(_: AgentState, form: FormData): Promise<AgentSta
     instructions: form.get("instructions") ?? "", booking_link: form.get("booking_link") ?? "", tz: form.get("tz") || undefined,
     window_start: form.get("window_start") || undefined, window_end: form.get("window_end") || undefined,
     weekly: form.get("weekly") === "on", posts_per_week: form.get("posts_per_week") || undefined, videos_per_week: form.get("videos_per_week") || undefined,
-    quiet_days: form.get("quiet_days") || undefined, max_touches: form.get("max_touches") || undefined,
+    quiet_days: form.get("quiet_days") || undefined, max_touches: form.get("max_touches") || undefined, remind_hours: form.get("remind_hours") || undefined,
   });
   if (!cfg.success) return { error: "Check the sending hours, the numbers you entered and the length of your instructions." };
   if (!validTz(cfg.data.tz)) return { error: "That time zone is not recognised. Use a name like America/Chicago." };

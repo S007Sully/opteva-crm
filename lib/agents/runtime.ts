@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { freeSlots } from "../calendar";
 import { buildDossier, clip, day } from "../dossier";
 import { fullName } from "../context";
 import { ghl } from "../ghl";
@@ -10,7 +11,7 @@ import { supabaseAdmin } from "../supabase/server";
 import { brandFromProfile } from "../../motion/brand";
 import { enqueueRender } from "../render/jobs";
 import { planVideoSpec } from "./videoPlanner";
-import { ActionInput, AGENTS, LOOKBACK_DAYS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
+import { ActionInput, AGENTS, apptStage, LOOKBACK_DAYS, NOSHOW_WINDOW_H, CANCEL_WINDOW_H, openTimesOn, whenIn, type ApptFacts, type ApptStage, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
 
 /**
  * The agent runtime: queue a run, let the model decide, then either wait for a person or act.
@@ -131,7 +132,10 @@ async function startFollowUps(db: Db, now = new Date()): Promise<string[]> {
     const inn = await db.from("crm_activities").select("contact_id, created_at").eq("location_id", a.location_id).eq("direction", "inbound").in("kind", ["sms", "email", "call"]).not("contact_id", "is", null).gte("created_at", from).order("created_at", { ascending: false }).limit(3000);
     const quiet = pickQuiet((out.data ?? []) as Touch[], (inn.data ?? []) as Touch[], now, cfg.quiet_days);
     let queued = 0, looked = 0;
+    // Someone with an appointment coming up is not "gone quiet"; the appointment agent has them.
+    const booked = await haveUpcoming(db, a.location_id, quiet.slice(0, 200), now);
     for (const contactId of quiet) {
+      if (booked.has(contactId)) continue;
       // A few per pass: the cron runs every minute, and dedupe keeps a contact from being queued twice.
       if (queued >= 5 || looked++ >= 25) break;
       const facts = await loadFacts(db, contactId);
@@ -148,6 +152,70 @@ async function startFollowUps(db: Db, now = new Date()): Promise<string[]> {
   return ids;
 }
 
+const APPT_COLS = "id, contact_id, status, start_at, end_at, created_at, updated_at, title, calendar_name, ghl_calendar_id";
+type Appt = ApptFacts & { contact_id: string | null };
+
+/** Contacts (of those given) who already have another active appointment ahead. */
+async function haveUpcoming(db: Db, loc: string, contactIds: string[], now: Date, exceptId?: string): Promise<Set<string>> {
+  if (!contactIds.length) return new Set();
+  const { data } = await db.from("crm_appointments").select("id, contact_id").eq("location_id", loc).in("contact_id", contactIds).in("status", ["booked", "confirmed"]).gt("start_at", now.toISOString());
+  return new Set((data ?? []).filter((r) => r.id !== exceptId).map((r) => r.contact_id as string));
+}
+
+/**
+ * Queue appointment messages for every switched-on appointment agent, inside that business's sending hours:
+ * a reminder for each appointment about to start, a rebooking message after a no-show or a cancellation.
+ * One run per appointment per stage per start time, so moving an appointment earns a fresh reminder and nothing is sent twice.
+ */
+export async function startAppointments(db: Db, now = new Date()): Promise<string[]> {
+  const { data: agents } = await db.from("crm_agents").select("id, agency_id, location_id, kind, config").eq("enabled", true).eq("kind", "appointment");
+  const ids: string[] = [];
+  const iso = (ms: number) => new Date(ms).toISOString(), t = now.getTime();
+  for (const a of agents ?? []) {
+    const cfg = Config.safeParse(a.config ?? {}).data ?? defaultConfig();
+    if (!inSendWindow(cfg, now)) continue;
+    const q = () => db.from("crm_appointments").select(APPT_COLS).eq("location_id", a.location_id).not("contact_id", "is", null);
+    const [soon, missed, cancelled] = await Promise.all([
+      q().in("status", ["booked", "confirmed"]).gt("start_at", iso(t)).lte("start_at", iso(t + cfg.remind_hours * 3600e3)).order("start_at").limit(60),
+      q().eq("status", "noshow").gte("end_at", iso(t - NOSHOW_WINDOW_H * 3600e3)).lte("end_at", iso(t)).limit(30),
+      q().eq("status", "cancelled").gte("updated_at", iso(t - CANCEL_WINDOW_H * 3600e3)).gte("start_at", iso(t - CANCEL_WINDOW_H * 3600e3)).limit(30),
+    ]);
+    const all = [...(soon.data ?? []), ...(missed.data ?? []), ...(cancelled.data ?? [])] as Appt[];
+    const upcoming = await haveUpcoming(db, a.location_id, [...new Set(all.map((x) => x.contact_id as string))], now);
+    let queued = 0;
+    for (const ap of all) {
+      if (queued >= 10) break;
+      const stage = apptStage(ap, now, cfg, upcoming.has(ap.contact_id as string));
+      if (!stage) continue;
+      const facts = await loadFacts(db, ap.contact_id as string);
+      if (!facts || facts.location_id !== a.location_id || AGENTS.appointment.eligible(facts, false, now, cfg)) continue;
+      const { count } = await db.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("contact_id", ap.contact_id).in("status", ["pending", "executing"]);
+      if (count) continue;
+      const { data } = await db.from("crm_agent_runs").upsert(
+        { agency_id: a.agency_id, location_id: a.location_id, agent_id: a.id, contact_id: ap.contact_id, trigger: "schedule", dedupe_key: `appt:${ap.id}:${stage}:${ap.start_at}`, input: { appointment_id: ap.id, stage } },
+        { onConflict: "agent_id,dedupe_key", ignoreDuplicates: true }).select("id");
+      for (const r of data ?? []) { ids.push(r.id); queued++; }
+    }
+  }
+  return ids;
+}
+
+/** The appointment a run is about, and what to do about it. A test run with none named takes the contact's next one, or their latest no-show or cancellation. */
+export async function pickAppointment(db: Db, run: Row, manual: boolean, cfg: AgentConfig, now = new Date()): Promise<{ appt: Appt; stage: ApptStage } | { skip: string }> {
+  const input = (run.input ?? {}) as { appointment_id?: string; stage?: string };
+  let appt: Appt | null = null;
+  if (input.appointment_id) appt = ((await db.from("crm_appointments").select(APPT_COLS).eq("id", input.appointment_id).eq("location_id", run.location_id).maybeSingle()).data ?? null) as Appt | null;
+  else if (manual) {
+    const base = () => db.from("crm_appointments").select(APPT_COLS).eq("location_id", run.location_id).eq("contact_id", run.contact_id);
+    appt = ((await base().in("status", ["booked", "confirmed"]).gt("start_at", now.toISOString()).order("start_at").limit(1).maybeSingle()).data ?? (await base().in("status", ["noshow", "cancelled"]).order("start_at", { ascending: false }).limit(1).maybeSingle()).data ?? null) as Appt | null;
+  }
+  if (!appt || appt.contact_id !== run.contact_id) return { skip: manual ? "This contact has no appointment to work from. Book one in Calendar first." : "The appointment is gone." };
+  const has = (await haveUpcoming(db, run.location_id, [run.contact_id], now, appt.id)).has(run.contact_id);
+  const stage = apptStage(appt, now, cfg, has, manual);
+  if (!stage || (!manual && stage !== input.stage)) return { skip: "The appointment changed before this ran, so nothing was sent." };
+  return { appt, stage };
+}
+
 /** Cron safety net: finish runs the webhook queued but did not complete, start weekly plans, and close out runs that died mid-flight. */
 export async function sweepAgentRuns(budgetMs = 30_000) {
   const db = supabaseAdmin();
@@ -155,7 +223,7 @@ export async function sweepAgentRuns(budgetMs = 30_000) {
   // A run still "running" after five minutes died. Whatever it already did is in crm_agent_actions; it is not retried.
   const dead = await db.from("crm_agent_runs").update({ status: "failed", error: "Interrupted. Check what it already did before trying again.", finished_at: new Date().toISOString() })
     .eq("status", "running").lt("started_at", new Date(Date.now() - 8 * 60_000).toISOString()).select("id");
-  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[]))];
+  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[])), ...(await startAppointments(db).catch(() => [] as string[]))];
   // Queued for 20 seconds or more means the webhook's own pass did not pick it up. Weekly plans start right away.
   const { data: due } = await db.from("crm_agent_runs").select("id").eq("status", "queued").lt("created_at", new Date(Date.now() - 20_000).toISOString()).order("created_at").limit(10);
   const todo = [...new Set([...planned, ...(due ?? []).map((r) => r.id)])];
@@ -215,7 +283,15 @@ export async function processRun(runId: string): Promise<void> {
       const v = (brand.data?.voice_json ?? {}) as Record<string, unknown>;
       const voice = [typeof v.brandVoice === "string" ? clip(v.brandVoice, 1200) : "", (brand.data?.banned_phrases ?? []).length ? `Never use: ${(brand.data!.banned_phrases as string[]).join("; ")}` : ""].filter(Boolean).join("\n");
       outboundBefore = facts.outbound; inboundBefore = facts.inbound ?? 0;
-      const intro = def.kind === "follow_up"
+      let pick: { appt: Appt; stage: ApptStage } | null = null;
+      if (def.kind === "appointment") {
+        const r = await pickAppointment(db, run, manual, cfg);
+        if ("skip" in r) return void await finish(db, runId, "skipped", r.skip);
+        pick = r;
+      }
+      const intro = pick
+        ? `Now: ${new Date().toISOString()}. Business time zone: ${cfg.tz}. This message is a ${pick.stage === "remind" ? "REMINDER" : pick.stage === "noshow" ? "NO-SHOW RECOVERY" : "CANCELLATION RECOVERY"}.\n<appointment>\nTitle: ${clip(pick.appt.title, 200)}\nCalendar: ${pick.appt.calendar_name ?? "unknown"}\nWhen: ${whenIn(pick.appt.start_at, cfg.tz)} (${cfg.tz})\nStatus: ${pick.appt.status}\n</appointment>${manual ? "\n(A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
+        : def.kind === "follow_up"
         ? `Now: ${new Date().toISOString()}. ${manual && !facts.lastOutboundAt ? "A team member is testing you on this record; there has been no outreach yet, so write the first nudge as if there had." : `This is follow-up attempt ${Math.max(1, facts.unanswered ?? 1)} of ${cfg.max_touches}. Our last ${facts.lastOutboundKind ?? "message"} to them was ${day(facts.lastOutboundAt)}${facts.lastInboundAt ? `; they last wrote ${day(facts.lastInboundAt)}` : "; they have not written back"}.`}${manual ? " (A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
         : def.kind === "missed_call"
         ? `Now: ${new Date().toISOString()}. ${facts.lastInboundAt ? `They called at ${facts.lastInboundAt} and nobody answered.` : "A team member is testing you on this record; write the text as if they had just called and nobody answered."}${manual ? " (A team member is running you on this record; behave exactly as you would for a real call.)" : ""}`
@@ -227,6 +303,18 @@ export async function processRun(runId: string): Promise<void> {
           if (!data?.length) return "No more messages.";
           return `<thread>\n${[...data].reverse().map((a) => `[${day(a.created_at)}] ${a.kind}${a.direction ? " " + a.direction : ""}: ${clip(a.body, 600)}`).join("\n")}\n</thread>`;
         },
+      };
+      reads.get_open_times = async (i) => {
+        if (pick?.stage === "remind") return "Not needed for a reminder.";
+        if (!pick?.appt.ghl_calendar_id) return "Open times are not available for this appointment.";
+        const d = String(i?.day ?? "");
+        const lo = new Date(), hi = new Date(Date.now() + 21 * 86400e3);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(new Date(`${d}T12:00:00Z`).getTime()) || d < lo.toISOString().slice(0, 10) || d > hi.toISOString().slice(0, 10)) return "Give a date from today to three weeks ahead as YYYY-MM-DD.";
+        const noon = new Date(`${d}T12:00:00Z`).getTime();
+        const r = await freeSlots(run.location_id, pick.appt.ghl_calendar_id, noon - 36 * 3600e3, noon + 36 * 3600e3, cfg.tz);
+        if (!r.ok) return "Open times could not be loaded right now.";
+        const times = openTimesOn(r.slots, d, cfg.tz);
+        return times.length ? `Open on ${d}: ${times.join("; ")}` : `No open times on ${d}.`;
       };
       const user = `${intro}\n\n<lead_record>\n${dossier.text}\n</lead_record>\n\nDecide what to do. Use your tools.`;
       const res = await converse(turn, def.system(biz, cfg, voice), user, reads, def.reads ?? [], 4000);
