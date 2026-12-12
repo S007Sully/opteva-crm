@@ -3,6 +3,7 @@ import { Nav } from "@/components/Nav";
 import { Wordmark } from "@/components/Wordmark";
 import { LocationSwitcher } from "@/components/LocationSwitcher";
 import { AskAi } from "@/components/AskAi";
+import { OfflineBanner } from "@/components/Offline";
 import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "../login/actions";
 
@@ -27,6 +28,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <div className="card empty"><strong>No business is linked to your account yet.</strong>Ask your opteva admin to add you to a location.</div>
         )}
       </main>
+      <OfflineBanner />
       {ctx.current && <AskAi business={ctx.current.name} canWrite={ctx.canWrite} />}
     </div>
   );

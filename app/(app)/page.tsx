@@ -9,6 +9,7 @@ import { todaysFocus } from "@/lib/digest";
 import { ApprovalsPanel } from "@/components/Agents";
 import { loadQueue } from "@/lib/agents/queue";
 import { LocalTime } from "@/components/LocalTime";
+import { PastAppointments } from "@/components/PastAppointments";
 import { TriageChip, type TriageView } from "@/components/Triage";
 import { needsReply } from "@/lib/triageDefs";
 
@@ -39,6 +40,9 @@ export default async function Dashboard() {
     seenU.add(r.contact_id as string);
     return !replied.some((o) => o.contact_id === r.contact_id && o.created_at > r.created_at);
   }).slice(0, 4);
+
+  // Appointments that are over (an hour ago or more, within a week) and still marked booked or confirmed.
+  const past = ctx.canWrite ? ((await sb.from("crm_appointments").select("id, title, end_at, contact_id, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).in("status", ["booked", "confirmed"]).lte("end_at", new Date(Date.now() - 3600e3).toISOString()).gte("end_at", new Date(Date.now() - 7 * 86400e3).toISOString()).order("end_at", { ascending: false }).limit(6)).data ?? []) : [];
 
   const all = deals.data ?? [];
   const open = all.filter((d) => d.status === "open");
@@ -80,6 +84,8 @@ export default async function Dashboard() {
           })}</div>
         </div>
       )}
+
+      <PastAppointments rows={past.map((a) => ({ id: a.id, title: a.title, end: a.end_at, contactId: a.contact_id, contactName: a.crm_contacts ? fullName(a.crm_contacts as unknown as { first_name: string | null; last_name: string | null; email: string | null }) : "No contact" }))} />
 
       {!!coming.data?.length && (
         <div className="card">
