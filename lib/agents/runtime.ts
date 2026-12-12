@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { buildDossier, clip } from "../dossier";
+import { buildDossier, clip, day } from "../dossier";
 import { fullName } from "../context";
 import { ghl } from "../ghl";
 import { BETAS, MODEL } from "../model";
@@ -10,7 +10,7 @@ import { supabaseAdmin } from "../supabase/server";
 import { brandFromProfile } from "../../motion/brand";
 import { enqueueRender } from "../render/jobs";
 import { planVideoSpec } from "./videoPlanner";
-import { ActionInput, AGENTS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentDef, type Facts } from "./defs";
+import { ActionInput, AGENTS, LOOKBACK_DAYS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentDef, type Facts } from "./defs";
 
 /**
  * The agent runtime: queue a run, let the model decide, then either wait for a person or act.
@@ -34,18 +34,23 @@ type Base = { agency_id: string; location_id: string };
 type Row = Record<string, any>;
 
 export async function loadFacts(db: Db, contactId: string): Promise<(Facts & { id: string; location_id: string; agency_id: string; first_name: string | null; last_name: string | null; ghl_contact_id: string | null }) | null> {
-  const [{ data: c }, out] = await Promise.all([
+  const touch = (dir: "inbound" | "outbound") => db.from("crm_activities").select("created_at, kind", { count: "exact" }).eq("contact_id", contactId).eq("direction", dir).in("kind", ["sms", "email", "call"]).order("created_at", { ascending: false }).limit(1);
+  const [{ data: c }, out, inn] = await Promise.all([
     db.from("crm_contacts").select("id, agency_id, location_id, first_name, last_name, email, phone, status, source, created_at, sms_opt_out, email_opt_out, ghl_contact_id").eq("id", contactId).maybeSingle(),
-    db.from("crm_activities").select("id", { count: "exact", head: true }).eq("contact_id", contactId).eq("direction", "outbound").in("kind", ["sms", "email", "call"]),
+    touch("outbound"), touch("inbound"),
   ]);
-  return c ? { ...c, outbound: out.count ?? 0 } : null;
+  if (!c) return null;
+  const lastIn = inn.data?.[0]?.created_at ?? null;
+  // Messages and calls from us since they last wrote. Zero when they wrote last.
+  const since = lastIn ? await db.from("crm_activities").select("id", { count: "exact", head: true }).eq("contact_id", contactId).eq("direction", "outbound").in("kind", ["sms", "email", "call"]).gt("created_at", lastIn) : null;
+  return { ...c, outbound: out.count ?? 0, inbound: inn.count ?? 0, lastOutboundAt: out.data?.[0]?.created_at ?? null, lastOutboundKind: out.data?.[0]?.kind ?? null, lastInboundAt: lastIn, unanswered: since ? since.count ?? 0 : out.count ?? 0 };
 }
 
 /** Called from the webhook. Queues a run for each switched-on contact agent that wants this contact. Returns the new run ids. */
 export async function enqueueAgents(db: Db, base: Base, contactId: string | null): Promise<string[]> {
   if (!contactId) return [];
   const { data: agents } = await db.from("crm_agents").select("id, kind").eq("location_id", base.location_id).eq("enabled", true);
-  const mine = (agents ?? []).filter((a) => isKind(a.kind) && AGENTS[a.kind].scope === "contact");
+  const mine = (agents ?? []).filter((a) => isKind(a.kind) && AGENTS[a.kind].scope === "contact" && !AGENTS[a.kind].sweep);
   if (!mine.length) return [];
   const facts = await loadFacts(db, contactId);
   if (!facts) return [];
@@ -89,6 +94,52 @@ async function startWeeklyPlans(db: Db, now = new Date()): Promise<string[]> {
   return ids;
 }
 
+export type Touch = { contact_id: string; created_at: string };
+/**
+ * Who has gone quiet: contacts whose latest message or call from us is at least `quietDays` old (and not older than the lookback),
+ * with nothing from them since. Most recently quiet first. Pure, so the rule can be tested without a database.
+ */
+export function pickQuiet(outbound: Touch[], inbound: Touch[], now: Date, quietDays: number, lookbackDays = LOOKBACK_DAYS): string[] {
+  const last = new Map<string, string>();
+  for (const o of outbound) { const t = last.get(o.contact_id); if (!t || o.created_at > t) last.set(o.contact_id, o.created_at); }
+  const replied = new Map<string, string>();
+  for (const i of inbound) { const t = replied.get(i.contact_id); if (!t || i.created_at > t) replied.set(i.contact_id, i.created_at); }
+  const quiet = now.getTime() - quietDays * 86400e3, oldest = now.getTime() - lookbackDays * 86400e3;
+  return [...last.entries()]
+    .filter(([id, at]) => { const t = new Date(at).getTime(); return t <= quiet && t >= oldest && !((replied.get(id) ?? "") > at); })
+    .sort((a, b) => (a[1] < b[1] ? 1 : -1)).map(([id]) => id);
+}
+
+/** Queue a follow-up run for each quiet contact of every switched-on follow-up agent, inside that business's sending hours. One run per unanswered message. */
+async function startFollowUps(db: Db, now = new Date()): Promise<string[]> {
+  const { data: agents } = await db.from("crm_agents").select("id, agency_id, location_id, kind, config").eq("enabled", true).eq("kind", "follow_up");
+  const ids: string[] = [];
+  for (const a of agents ?? []) {
+    const cfg = Config.safeParse(a.config ?? {}).data ?? defaultConfig();
+    // Queue only in sending hours, so drafts are fresh when someone opens them and auto mode is never held for the clock.
+    if (!inSendWindow(cfg, now)) continue;
+    const from = new Date(now.getTime() - LOOKBACK_DAYS * 86400e3).toISOString();
+    const out = await db.from("crm_activities").select("contact_id, created_at").eq("location_id", a.location_id).eq("direction", "outbound").in("kind", ["sms", "email", "call"]).not("contact_id", "is", null).gte("created_at", from).order("created_at", { ascending: false }).limit(3000);
+    const inn = await db.from("crm_activities").select("contact_id, created_at").eq("location_id", a.location_id).eq("direction", "inbound").in("kind", ["sms", "email", "call"]).not("contact_id", "is", null).gte("created_at", from).order("created_at", { ascending: false }).limit(3000);
+    const quiet = pickQuiet((out.data ?? []) as Touch[], (inn.data ?? []) as Touch[], now, cfg.quiet_days);
+    let queued = 0, looked = 0;
+    for (const contactId of quiet) {
+      // A few per pass: the cron runs every minute, and dedupe keeps a contact from being queued twice.
+      if (queued >= 5 || looked++ >= 25) break;
+      const facts = await loadFacts(db, contactId);
+      if (!facts || facts.location_id !== a.location_id || AGENTS.follow_up.eligible(facts, false, now, cfg)) continue;
+      // Nothing already waiting on this person from any agent.
+      const { count } = await db.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("contact_id", contactId).in("status", ["pending", "executing"]);
+      if (count) continue;
+      const { data } = await db.from("crm_agent_runs").upsert(
+        { agency_id: a.agency_id, location_id: a.location_id, agent_id: a.id, contact_id: contactId, trigger: "schedule", dedupe_key: `followup:${contactId}:${facts.lastOutboundAt}` },
+        { onConflict: "agent_id,dedupe_key", ignoreDuplicates: true }).select("id");
+      for (const r of data ?? []) { ids.push(r.id); queued++; }
+    }
+  }
+  return ids;
+}
+
 /** Cron safety net: finish runs the webhook queued but did not complete, start weekly plans, and close out runs that died mid-flight. */
 export async function sweepAgentRuns(budgetMs = 30_000) {
   const db = supabaseAdmin();
@@ -96,7 +147,7 @@ export async function sweepAgentRuns(budgetMs = 30_000) {
   // A run still "running" after five minutes died. Whatever it already did is in crm_agent_actions; it is not retried.
   const dead = await db.from("crm_agent_runs").update({ status: "failed", error: "Interrupted. Check what it already did before trying again.", finished_at: new Date().toISOString() })
     .eq("status", "running").lt("started_at", new Date(Date.now() - 8 * 60_000).toISOString()).select("id");
-  const planned = await startWeeklyPlans(db).catch(() => [] as string[]);
+  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[]))];
   // Queued for 20 seconds or more means the webhook's own pass did not pick it up. Weekly plans start right away.
   const { data: due } = await db.from("crm_agent_runs").select("id").eq("status", "queued").lt("created_at", new Date(Date.now() - 20_000).toISOString()).order("created_at").limit(10);
   const todo = [...new Set([...planned, ...(due ?? []).map((r) => r.id)])];
@@ -132,34 +183,48 @@ export async function processRun(runId: string): Promise<void> {
     const { data: loc } = await db.from("locations").select("clinic_name").eq("id", run.location_id).maybeSingle();
     const biz = loc?.clinic_name ?? "the business";
     const ai = new Anthropic();
-    const ask = (system: string, user: string, maxTokens: number, effort: "low" | "medium", omit: string[] = []) => ai.beta.messages.create({
-      model: MODEL, max_tokens: maxTokens, betas: BETAS, fallbacks: "default", system, messages: [{ role: "user", content: user }],
-      tools: def.tools.filter((t) => !omit.includes(t)).map((t) => TOOLS[t]), tool_choice: { type: "any" }, output_config: { effort },
+    const turn = (system: string, messages: Anthropic.Beta.BetaMessageParam[], maxTokens: number, effort: "low" | "medium", omit: string[] = []) => ai.beta.messages.create({
+      model: MODEL, max_tokens: maxTokens, betas: BETAS, fallbacks: "default", system, messages,
+      tools: [...def.tools, ...(def.reads ?? [])].filter((t) => !omit.includes(t)).map((t) => TOOLS[t]), tool_choice: { type: "any" }, output_config: { effort },
     });
+    const ask = (system: string, user: string, maxTokens: number, effort: "low" | "medium", omit: string[] = []) => turn(system, [{ role: "user", content: user }], maxTokens, effort, omit);
     const create = (p: Record<string, unknown>) => ai.beta.messages.create({ model: MODEL, betas: BETAS, fallbacks: "default", ...p } as never) as Promise<Anthropic.Beta.BetaMessage>;
 
     let wanted: { tool: ActionTool; input: Row }[] = [];
     let nothing = "";
     let extra = "";
+    let outboundBefore = 0, inboundBefore = 0;
     let name = biz;
     const reason = (b: Anthropic.Beta.BetaContentBlock) => clip(String((b as { input?: Row }).input?.reason ?? ""), 300) || "No action needed.";
 
     if (def.scope === "contact") {
       const facts = run.contact_id ? await loadFacts(db, run.contact_id) : null;
       if (!facts || facts.location_id !== run.location_id) return void await finish(db, runId, "skipped", "The contact is gone.");
-      const why = def.eligible(facts, manual);
+      const why = def.eligible(facts, manual, new Date(), cfg);
       if (why) return void await finish(db, runId, "skipped", why);
-      const [dossier, brand] = await Promise.all([buildDossier(db, run.contact_id), db.from("brand_profiles").select("voice_json, banned_phrases").eq("location_id", run.location_id).limit(1).maybeSingle()]);
+      const [dossier, brand] = await Promise.all([buildDossier(db, run.contact_id, def.reads?.length ? { messages: 15 } : {}), db.from("brand_profiles").select("voice_json, banned_phrases").eq("location_id", run.location_id).limit(1).maybeSingle()]);
       if (!dossier) return void await finish(db, runId, "skipped", "The contact is gone.");
       const v = (brand.data?.voice_json ?? {}) as Record<string, unknown>;
       const voice = [typeof v.brandVoice === "string" ? clip(v.brandVoice, 1200) : "", (brand.data?.banned_phrases ?? []).length ? `Never use: ${(brand.data!.banned_phrases as string[]).join("; ")}` : ""].filter(Boolean).join("\n");
-      const res = await ask(def.system(biz, cfg, voice),
-        `Now: ${new Date().toISOString()}. The lead just arrived${manual ? " (a team member is testing you on this record; behave exactly as you would for a real lead)" : ""}.\n\n<lead_record>\n${dossier.text}\n</lead_record>\n\nDecide what to do. Use your tools.`, 4000, "low");
-      if (res.stop_reason === "refusal") return void await finish(db, runId, "skipped", "The AI declined to handle this contact.");
+      outboundBefore = facts.outbound; inboundBefore = facts.inbound ?? 0;
+      const intro = def.kind === "follow_up"
+        ? `Now: ${new Date().toISOString()}. ${manual && !facts.lastOutboundAt ? "A team member is testing you on this record; there has been no outreach yet, so write the first nudge as if there had." : `This is follow-up attempt ${Math.max(1, facts.unanswered ?? 1)} of ${cfg.max_touches}. Our last ${facts.lastOutboundKind ?? "message"} to them was ${day(facts.lastOutboundAt)}${facts.lastInboundAt ? `; they last wrote ${day(facts.lastInboundAt)}` : "; they have not written back"}.`}${manual ? " (A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
+        : `Now: ${new Date().toISOString()}. The lead just arrived${manual ? " (a team member is testing you on this record; behave exactly as you would for a real lead)" : ""}.`;
+      const reads: Record<string, (i: Row) => Promise<string>> = {
+        read_thread: async (i) => {
+          const skip = Math.max(0, Math.min(500, Math.round(Number(i?.skip) || 0))), limit = Math.max(1, Math.min(30, Math.round(Number(i?.limit) || 20)));
+          const { data } = await db.from("crm_activities").select("kind, direction, body, created_at").eq("contact_id", run.contact_id).order("created_at", { ascending: false }).range(skip, skip + limit - 1);
+          if (!data?.length) return "No more messages.";
+          return `<thread>\n${[...data].reverse().map((a) => `[${day(a.created_at)}] ${a.kind}${a.direction ? " " + a.direction : ""}: ${clip(a.body, 600)}`).join("\n")}\n</thread>`;
+        },
+      };
+      const user = `${intro}\n\n<lead_record>\n${dossier.text}\n</lead_record>\n\nDecide what to do. Use your tools.`;
+      const res = await converse(turn, def.system(biz, cfg, voice), user, reads, def.reads ?? [], 4000);
+      if (res.refusal) return void await finish(db, runId, "skipped", "The AI declined to handle this contact.");
+      if (res.exhausted) return void await finish(db, runId, "failed", "The agent kept reading and never decided. Try again.");
       name = fullName(facts);
       let sends = 0;
-      for (const b of res.content) {
-        if (b.type !== "tool_use") continue;
+      for (const b of res.actions) {
         if (b.name === "do_nothing") { nothing = reason(b); continue; }
         if (!(b.name in ActionInput) || !def.tools.includes(b.name)) continue;
         const tool = b.name as ActionTool;
@@ -180,10 +245,34 @@ export async function processRun(runId: string): Promise<void> {
       extra = r.notes.join(" ");
     }
     if (!wanted.length) return void await finish(db, runId, "done", nothing ? `No action: ${nothing}` : "The agent chose not to act.");
-    await commit({ db, run, agent, cfg, base, wanted, auto: agent.mode === "auto" && !manual, name, extra });
+    await commit({ db, run, agent, cfg, base, wanted, auto: agent.mode === "auto" && !manual, name, extra, outboundBefore, inboundBefore });
   } catch (e) {
     await finish(db, runId, "failed", e instanceof Failure ? e.message : explain(e));
   }
+}
+
+/**
+ * One conversation with the model that may take several turns. Read tools are answered here and the model is asked to continue;
+ * the first time it asks for an action (or do_nothing) those are returned for the caller to record. Capped at `maxTurns`.
+ */
+type Turn = (system: string, messages: Anthropic.Beta.BetaMessageParam[], maxTokens: number, effort: "low" | "medium") => Promise<Anthropic.Beta.BetaMessage>;
+export async function converse(turn: Turn, system: string, user: string, reads: Record<string, (i: Row) => Promise<string>>, readNames: string[], maxTokens: number, maxTurns = 4): Promise<{ actions: Anthropic.Beta.BetaToolUseBlock[]; refusal: boolean; exhausted: boolean }> {
+  const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: user }];
+  for (let t = 0; t < maxTurns; t++) {
+    const res = await turn(system, messages, maxTokens, "low");
+    if (res.stop_reason === "refusal") return { actions: [], refusal: true, exhausted: false };
+    const uses = res.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
+    const actions = uses.filter((b) => !readNames.includes(b.name));
+    if (actions.length || !uses.length) return { actions, refusal: false, exhausted: false };
+    messages.push({ role: "assistant", content: res.content as Anthropic.Beta.BetaContentBlockParam[] });
+    const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+    for (const u of uses) {
+      const fn = reads[u.name] as ((i: Row) => Promise<string>) | undefined;
+      results.push({ type: "tool_result", tool_use_id: u.id, content: fn ? await fn((u.input ?? {}) as Row).catch(() => "That could not be read.") : "Unknown tool.", ...(fn ? {} : { is_error: true }) });
+    }
+    messages.push({ role: "user", content: results });
+  }
+  return { actions: [], refusal: false, exhausted: true };
 }
 
 class Failure extends Error {}
@@ -262,7 +351,7 @@ async function planPosts(a: { db: Db; run: Row; cfg: AgentConfig; def: AgentDef;
 }
 
 /** Record what the agent wants to do. Internal things happen now; anything outward waits for a person unless auto mode allows it. */
-async function commit(a: { db: Db; run: Row; agent: Row; cfg: AgentConfig; base: Base; wanted: { tool: ActionTool; input: Row }[]; auto: boolean; name: string; extra?: string }) {
+async function commit(a: { db: Db; run: Row; agent: Row; cfg: AgentConfig; base: Base; wanted: { tool: ActionTool; input: Row }[]; auto: boolean; name: string; extra?: string; outboundBefore?: number; inboundBefore?: number }) {
   const { db, run, agent, cfg, base, auto, name } = a;
   // Internal actions first, so a task exists even if the message is still waiting.
   const wanted = [...a.wanted].sort((x, y) => Number(OUTBOUND.includes(x.tool)) - Number(OUTBOUND.includes(y.tool)));
@@ -275,7 +364,12 @@ async function commit(a: { db: Db; run: Row; agent: Row; cfg: AgentConfig; base:
     if (outbound && auto) {
       if (/\[[^\]\n]{1,40}\]/.test(outboundText(w.tool, w.input))) hold = "It has a [placeholder] a person needs to fill in.";
       else if (w.tool === "send_message" && !inSendWindow(cfg)) hold = `Outside sending hours (${hour(cfg.window_start)} to ${hour(cfg.window_end)}). Approve to send now.`;
-      else if (w.tool === "send_message" && run.contact_id && (await loadFacts(db, run.contact_id))!.outbound > 0) hold = "The team contacted them while the agent was thinking.";
+      else if (w.tool === "send_message" && run.contact_id) {
+        // Something happened between the agent reading the record and now: the team reached out, or they wrote back.
+        const now = await loadFacts(db, run.contact_id);
+        if (now && now.outbound > (a.outboundBefore ?? 0)) hold = "The team contacted them while the agent was thinking.";
+        else if (now && (now.inbound ?? 0) > (a.inboundBefore ?? 0)) hold = "They wrote back while the agent was thinking.";
+      }
     }
     // A video always waits for a person: nobody has watched it yet. It is not ready to approve until the worker has rendered it.
     if (w.tool === "publish_video") {
