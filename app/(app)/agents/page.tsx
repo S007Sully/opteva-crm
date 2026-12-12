@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { Approval, AgentCard, Rendering, type AgentView, type RunRow } from "@/components/Agents";
+import { Approval, AgentCard, PackPicker, Rendering, type AgentView, type RunRow } from "@/components/Agents";
 import { ago, fullName, getContext } from "@/lib/context";
 import { AGENT_KINDS, AGENTS, Config, defaultConfig } from "@/lib/agents/defs";
+import { PACK_IDS, PACKS } from "@/lib/agents/packs";
 import { loadQueue } from "@/lib/agents/queue";
 import { supabaseServer } from "@/lib/supabase/server";
 
@@ -41,6 +42,9 @@ export default async function AgentsPage() {
   return (
     <>
       <div className="head"><div><h1>Agents</h1><p>Each one does a single job well. {on ? `${on} switched on.` : "None switched on yet."} Nothing reaches a customer without your say-so until you turn on auto.</p></div></div>
+
+      <PackPicker open={on === 0} tz={views.find((v) => v.enabled)?.config.tz ?? "America/New_York"}
+        packs={PACK_IDS.map((id) => ({ id, name: PACKS[id].name, who: PACKS[id].who, blurb: PACKS[id].blurb, agents: PACKS[id].parts.map((p) => AGENTS[p.kind].name), later: PACKS[id].later }))} />
 
       <div className="card ai">
         <h2><span>Waiting for you</span><span className={`pill ${queue.length ? "today" : "customer"}`}>{queue.length ? `${queue.length} to review` : "All clear"}</span></h2>

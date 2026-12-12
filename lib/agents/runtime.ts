@@ -131,13 +131,14 @@ async function startFollowUps(db: Db, now = new Date()): Promise<string[]> {
     const out = await db.from("crm_activities").select("contact_id, created_at").eq("location_id", a.location_id).eq("direction", "outbound").in("kind", ["sms", "email", "call"]).not("contact_id", "is", null).gte("created_at", from).order("created_at", { ascending: false }).limit(3000);
     const inn = await db.from("crm_activities").select("contact_id, created_at").eq("location_id", a.location_id).eq("direction", "inbound").in("kind", ["sms", "email", "call"]).not("contact_id", "is", null).gte("created_at", from).order("created_at", { ascending: false }).limit(3000);
     const quiet = pickQuiet((out.data ?? []) as Touch[], (inn.data ?? []) as Touch[], now, cfg.quiet_days);
+    let room = BACKLOG_MAX - (await backlog(db, a.id));
     let queued = 0, looked = 0;
     // Someone with an appointment coming up is not "gone quiet"; the appointment agent has them.
     const booked = await haveUpcoming(db, a.location_id, quiet.slice(0, 200), now);
     for (const contactId of quiet) {
       if (booked.has(contactId)) continue;
       // A few per pass: the cron runs every minute, and dedupe keeps a contact from being queued twice.
-      if (queued >= 5 || looked++ >= 25) break;
+      if (queued >= 5 || queued >= room || looked++ >= 25) break;
       const facts = await loadFacts(db, contactId);
       if (!facts || facts.location_id !== a.location_id || AGENTS.follow_up.eligible(facts, false, now, cfg)) continue;
       // Nothing already waiting on this person from any agent.
@@ -154,6 +155,10 @@ async function startFollowUps(db: Db, now = new Date()): Promise<string[]> {
 
 const APPT_COLS = "id, contact_id, status, start_at, end_at, created_at, updated_at, title, calendar_name, ghl_calendar_id";
 type Appt = ApptFacts & { contact_id: string | null };
+
+/** Drafts waiting on a person from one agent. A sweep agent stops queuing more once this many pile up, so switching it on never floods the approvals list. */
+const BACKLOG_MAX = 15;
+const backlog = async (db: Db, agentId: string) => (await db.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("agent_id", agentId).eq("status", "pending")).count ?? 0;
 
 /** Contacts (of those given) who already have another active appointment ahead. */
 async function haveUpcoming(db: Db, loc: string, contactIds: string[], now: Date, exceptId?: string): Promise<Set<string>> {
@@ -182,9 +187,10 @@ export async function startAppointments(db: Db, now = new Date()): Promise<strin
     ]);
     const all = [...(soon.data ?? []), ...(missed.data ?? []), ...(cancelled.data ?? [])] as Appt[];
     const upcoming = await haveUpcoming(db, a.location_id, [...new Set(all.map((x) => x.contact_id as string))], now);
+    const room = BACKLOG_MAX - (await backlog(db, a.id));
     let queued = 0;
     for (const ap of all) {
-      if (queued >= 10) break;
+      if (queued >= 10 || queued >= room) break;
       const stage = apptStage(ap, now, cfg, upcoming.has(ap.contact_id as string));
       if (!stage) continue;
       const facts = await loadFacts(db, ap.contact_id as string);

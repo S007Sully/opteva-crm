@@ -5,9 +5,41 @@ import { getContext } from "./context";
 import { supabaseAdmin, supabaseServer } from "./supabase/server";
 import { ActionInput, AGENTS, Config, isKind, validTz } from "./agents/defs";
 import { enqueueManual, executeAction, processRun } from "./agents/runtime";
+import { isPack, PACKS, planPack } from "./agents/packs";
 
 export type AgentState = null | { error?: string; ok?: string };
 const id = z.string().uuid();
+
+/**
+ * Set up a template pack: create and switch on each agent in it with the pack's settings, approve-first.
+ * An agent that is already on, or that already has your own instructions, is left exactly as it is.
+ */
+export async function applyPack(_: AgentState, form: FormData): Promise<AgentState> {
+  const ctx = await getContext();
+  if (!ctx.current || !ctx.canWrite) return { error: "Your access is read-only." };
+  const pack = String(form.get("pack") ?? "");
+  if (!isPack(pack)) return { error: "Pick a template." };
+  const tz = String(form.get("tz") || "America/New_York").trim();
+  if (!validTz(tz)) return { error: "That time zone is not recognised. Use a name like America/Chicago." };
+  const link = String(form.get("booking_link") ?? "").trim();
+  if (link && !/^https?:\/\/\S+$/i.test(link)) return { error: "The booking link must start with http:// or https://." };
+  const start = Number(form.get("window_start") || 8), end = Number(form.get("window_end") || 20);
+  if (!(end > start)) return { error: "Sending hours must end after they start." };
+  const plan = planPack(pack, { about: String(form.get("about") ?? ""), booking_link: link, tz, window_start: start, window_end: end });
+  const sb = await supabaseServer();
+  const { data: have } = await sb.from("crm_agents").select("kind, enabled, config").eq("location_id", ctx.current.id);
+  const kept: string[] = [], done: string[] = [];
+  for (const p of plan) {
+    const row = (have ?? []).find((a) => a.kind === p.kind);
+    const custom = row && (row.enabled || String((row.config as { instructions?: string } | null)?.instructions ?? "").trim());
+    if (custom) { kept.push(AGENTS[p.kind].name); continue; }
+    const { error } = await sb.from("crm_agents").upsert({ agency_id: ctx.current.agency_id, location_id: ctx.current.id, kind: p.kind, enabled: true, mode: "approve", config: p.config, updated_at: new Date().toISOString() }, { onConflict: "location_id,kind" });
+    if (error) return { error: `Could not set up ${AGENTS[p.kind].name}.${done.length ? ` ${done.join(", ")} did get set up.` : ""}` };
+    done.push(AGENTS[p.kind].name);
+  }
+  revalidatePath("/agents");
+  return { ok: `${PACKS[pack].name}: switched on ${done.join(", ") || "nothing new"}, asking you first.${kept.length ? ` Left ${kept.join(", ")} as you had it.` : ""}` };
+}
 
 /** Save one agent's switch, autonomy and settings. Creates its row the first time. */
 export async function saveAgent(_: AgentState, form: FormData): Promise<AgentState> {

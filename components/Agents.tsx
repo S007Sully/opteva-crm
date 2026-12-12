@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useActionState, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { createPosts, decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
+import { applyPack, createPosts, decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
 
 export type ActionRow = { id: string; tool: string; title: string; detail: string | null; note: string | null; input: Record<string, unknown>; created_at: string; contactId: string | null; contactName: string; agentName: string; ago: string };
 export type AgentView = {
@@ -127,6 +127,41 @@ export function Rendering({ rows }: { rows: RenderRow[] }) {
         </div>))}</div>
       {msg && <span role="alert" className="small err-text">{msg}</span>}
     </div>
+  );
+}
+
+export type PackView = { id: string; name: string; who: string; blurb: string; agents: string[]; later: string[] };
+/** One-click setup: pick a business type, add a few details, and the right agents are switched on asking first. */
+export function PackPicker({ packs, tz, open }: { packs: PackView[]; tz: string; open: boolean }) {
+  const [state, act, pending] = useActionState<AgentState, FormData>(applyPack, null);
+  const [pack, setPack] = useState(packs[0]?.id ?? "");
+  const sel = packs.find((p) => p.id === pack);
+  return (
+    <details className="card" open={open}>
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Start from a template</summary>
+      <p className="muted" style={{ marginTop: 8 }}>Pick your kind of business and the right agents are switched on with sensible settings. They ask you first. Anything you have already set up stays as it is.</p>
+      <form action={act} className="form-grid">
+        <div className="field" style={{ gridColumn: "1 / -1" }}>
+          <label htmlFor="pack_pick">Your business</label>
+          <select id="pack_pick" name="pack" className="select" value={pack} onChange={(e) => setPack(e.target.value)}>{packs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+          {sel && <p className="small muted" style={{ margin: "6px 0 0" }}>{sel.who}<br /><strong>{sel.blurb}</strong><br />Switches on: {sel.agents.join(", ")}.{sel.later.length ? ` Coming next: ${sel.later.join("; ")}.` : ""}</p>}
+        </div>
+        <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_about">What you sell and how you sound</label>
+          <textarea id="pack_about" name="about" className="textarea" maxLength={600} placeholder="For example: Family-run plumbing in Austin. Same-day callouts, free quotes. Friendly and straight-talking." /></div>
+        <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_book">Booking link</label>
+          <input id="pack_book" name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" maxLength={300} /></div>
+        <div className="field"><label htmlFor="pack_from">Send between</label>
+          <div className="row"><select id="pack_from" name="window_start" className="select" defaultValue={8} style={{ width: "auto" }}>{hours.slice(0, 24).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select>
+            <span className="muted">and</span>
+            <select name="window_end" aria-label="Send until" className="select" defaultValue={20} style={{ width: "auto" }}>{hours.slice(1).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select></div></div>
+        <div className="field"><label htmlFor="pack_tz">Time zone</label>
+          <input id="pack_tz" name="tz" className="input" defaultValue={tz} placeholder="America/New_York" maxLength={60} /></div>
+        <div className="row" style={{ gridColumn: "1 / -1" }}>
+          <button className="btn btn-primary btn-sm" disabled={pending}>{pending ? "Setting up…" : "Set up these agents"}</button>
+          {state?.error && <span role="alert" className="small err-text">{state.error}</span>}{state?.ok && <span role="status" className="small muted">{state.ok}</span>}
+        </div>
+      </form>
+    </details>
   );
 }
 
