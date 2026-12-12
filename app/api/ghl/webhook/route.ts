@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { smsKeyword } from "@/lib/optout";
 import { ghl, V_CONVERSATIONS } from "@/lib/ghl";
+import { mapMessage } from "@/lib/messages";
 
 export const maxDuration = 30;
 
@@ -43,8 +44,9 @@ function fromWorkflow(b: Body): Body {
   const msgBody = str(cd.body) ?? str(msg.body) ?? (typeof b.message === "string" ? str(b.message) : undefined) ?? str(b.body);
   const type = str(cd.type) ?? str(b.type) ?? (oppName || oppId ? "OpportunityUpdate" : msgBody ? "InboundMessage" : "ContactUpdate");
   const rawTags = cd.tags ?? b.tags;
-  const tags = Array.isArray(rawTags) ? rawTags.map(String)
-    : typeof rawTags === "string" ? rawTags.split(",").map((t) => t.trim()).filter(Boolean) : undefined;
+  // Drop the text "null" and unfilled {{merge}} values GHL sends for a contact with no tags. Nothing usable means "not sent", so existing tags stay.
+  const tagList = (Array.isArray(rawTags) ? rawTags.map(String) : typeof rawTags === "string" ? rawTags.split(",") : []).map((t) => t.trim()).filter((t) => str(t) !== undefined);
+  const tags = tagList.length ? tagList : undefined;
   const contact = {
     contactId, firstName: str(b.first_name) ?? str(b.firstName) ?? nameFirst,
     lastName: str(b.last_name) ?? str(b.lastName) ?? (nameRest.length ? nameRest.join(" ") : undefined),
@@ -119,13 +121,10 @@ async function pullMessages(db: ReturnType<typeof supabaseAdmin>, base: Body, lo
     if (!m.ok) continue;
     const list: Body[] = m.data?.messages?.messages ?? (Array.isArray(m.data?.messages) ? m.data.messages : []);
     for (const msg of list) {
-      const mt = String(msg.messageType ?? "").toUpperCase();
-      const kind = mt.includes("EMAIL") ? "email" : mt.includes("CALL") ? "call" : mt.includes("SMS") ? "sms" : null;
-      if (!kind || !msg.id) continue;
+      const m = mapMessage(msg);
+      if (!m) continue;
       rows.push({
-        ...base, ghl_message_id: msg.id, contact_id: crmContactId, kind,
-        direction: msg.direction === "inbound" ? "inbound" : "outbound",
-        body: plain(msg.body) || (kind === "call" ? `Call ${msg.status ?? ""}`.trim() : kind === "email" ? plain(msg.subject ?? msg.meta?.email?.subject) || "Email" : ""),
+        ...base, ghl_message_id: msg.id, contact_id: crmContactId, kind: m.kind, direction: m.direction, body: m.body,
         ...(msg.dateAdded ? { created_at: msg.dateAdded } : {}),
       });
     }

@@ -2,6 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { getContext } from "./context";
 import { ghl, V_CONVERSATIONS } from "./ghl";
+import { mapMessage } from "./messages";
 import { syncPipelines } from "./pipeline";
 import { supabaseAdmin, supabaseServer } from "./supabase/server";
 
@@ -107,13 +108,11 @@ export async function backfillStep(prev: BackfillCursor | null): Promise<Backfil
       if (!m.ok) continue;
       const list: any[] = m.data?.messages?.messages ?? (Array.isArray(m.data?.messages) ? m.data.messages : []);
       for (const msg of list) {
-        const mt = String(msg.messageType ?? "").toUpperCase();
-        const kind = mt.includes("EMAIL") ? "email" : mt.includes("CALL") ? "call" : mt.includes("SMS") ? "sms" : null;
-        if (!kind || !msg.id) continue;
+        const m = mapMessage(msg);
+        if (!m) continue;
         acts.push({
-          ...base, ghl_message_id: msg.id, contact_id: contacts.get(msg.contactId ?? c.contactId) ?? null, kind,
-          direction: msg.direction === "inbound" ? "inbound" : "outbound",
-          body: text(msg.body) || (kind === "call" ? `Call ${msg.status ?? ""}`.trim() : kind === "email" ? text(msg.subject ?? msg.meta?.email?.subject) || "Email" : ""),
+          ...base, ghl_message_id: msg.id, contact_id: contacts.get(msg.contactId ?? c.contactId) ?? null,
+          kind: m.kind, direction: m.direction, body: m.body,
           ...(msg.dateAdded ? { created_at: msg.dateAdded } : {}),
         });
       }
