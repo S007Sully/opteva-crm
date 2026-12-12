@@ -331,3 +331,17 @@ tbody tr:hover { background: #fafcfd; }
   .nav > a, .nav-more-btn { position: relative; }
   .nav > a .nav-badge, .nav-more-btn .nav-badge { position: absolute; top: 3px; left: calc(50% + 6px); margin: 0; padding: 0 5px; font-size: 10px; line-height: 16px; }
 }
+
+/* Approval cards. One column, full-width fields, and buttons a thumb can hit. */
+.approval .field { width: 100%; }
+.approval .field label { display: block; margin-bottom: 4px; }
+.approval-video { width: 100%; max-width: 280px; max-height: 60vh; object-fit: contain; }
+.approval-actions { align-items: center; }
+@media (max-width: 760px) {
+  .approval-video { max-width: 200px; }
+  .approval-actions { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+  .approval-actions .btn { min-height: 46px; justify-content: center; }
+  .approval-actions [role="alert"] { grid-column: 1 / -1; }
+  .approval .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .card.ai > h2 { flex-wrap: wrap; }
+}

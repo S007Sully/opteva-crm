@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useActionState, useEffect, useState, useTransition } from "react";
+import { useActionState, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { createPosts, decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
 
@@ -16,6 +16,13 @@ const pad = (n: number) => String(n).padStart(2, "0");
 /** An ISO time as the browser's datetime-local value, and back. Shown in the viewer's own time zone. */
 const toLocal = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const fromLocal = (v: string) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
+
+/** A textarea that grows to fit what is in it, so a phone never shows a message cut off behind a scroll. */
+function Grow(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => { const el = ref.current; if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; } }, [props.value]);
+  return <textarea ref={ref} rows={2} {...props} style={{ ...props.style, resize: "none", overflow: "hidden" }} />;
+}
 
 /** Something an agent wants to do, waiting for a yes. A message or post can be reworded first. */
 export function Approval({ a }: { a: ActionRow }) {
@@ -45,24 +52,24 @@ export function Approval({ a }: { a: ActionRow }) {
   });
   const empty = (isMsg && !body.trim()) || (isPost && variants.some((v) => !v.text.trim()));
   return (
-    <div className="list-item" style={{ flexDirection: "column", gap: 8 }}>
-      <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
-        <strong>{a.title}{a.contactId && <> · <Link href={`/contacts/${a.contactId}`}>{a.contactName}</Link></>}</strong>
-        <span className="muted small">{a.agentName} · {a.ago}</span>
+    <div className="list-item approval" style={{ flexDirection: "column", gap: 10, alignItems: "stretch" }}>
+      <div>
+        <strong>{a.title}</strong>
+        <div className="muted small">{a.contactId && <><Link href={`/contacts/${a.contactId}`}>{a.contactName}</Link> · </>}{a.agentName} · {a.ago}</div>
       </div>
       {isMsg && <>
         {email && <input className="input" aria-label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} />}
-        <textarea className="textarea" aria-label="Message" value={body} onChange={(e) => setBody(e.target.value)} style={{ minHeight: email ? 130 : 70 }} />
+        <Grow className="textarea" aria-label="Message" value={body} onChange={(e) => setBody(e.target.value)} />
       </>}
       {isVideo && !!a.input.video_url && (
         // eslint-disable-next-line jsx-a11y/media-has-caption
-        <video controls playsInline preload="metadata" poster={a.input.poster_url ? String(a.input.poster_url) : undefined} src={String(a.input.video_url)} style={{ width: "100%", maxWidth: 260, borderRadius: 10, background: "#000", aspectRatio: "9 / 16" }} />
+        <video controls playsInline preload="metadata" poster={a.input.poster_url ? String(a.input.poster_url) : undefined} src={String(a.input.video_url)} className="approval-video" style={{ borderRadius: 10, background: "#000", aspectRatio: String(a.input.format ?? "9:16").replace(":", " / ") }} />
       )}
       {isPost && <>
         {variants.map((v, i) => (
           <div className="field" key={v.platform}>
             <label htmlFor={`${a.id}_${i}`} style={{ textTransform: "capitalize" }}>{v.platform}</label>
-            <textarea id={`${a.id}_${i}`} className="textarea" value={v.text} onChange={(e) => setVariants(variants.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} style={{ minHeight: 90 }} />
+            <Grow id={`${a.id}_${i}`} className="textarea" value={v.text} onChange={(e) => setVariants(variants.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} />
           </div>))}
         {!isVideo && !!a.input.image_idea && <p className="muted small" style={{ margin: 0 }}><strong>Image idea:</strong> {String(a.input.image_idea)}</p>}
         <div className="form-grid" style={{ width: "100%" }}>
@@ -72,7 +79,7 @@ export function Approval({ a }: { a: ActionRow }) {
       </>}
       {!isMsg && !isPost && <p className="muted" style={{ margin: 0 }}>{a.detail}</p>}
       {a.note && <span className="pill today" style={{ whiteSpace: "normal" }}>{a.note}</span>}
-      <div className="row">
+      <div className="row approval-actions">
         <button className="btn btn-primary btn-sm" disabled={busy || empty} onClick={() => decide("approve")}>{busy ? "Working…" : isVideo ? "Approve video and schedule" : isPost ? "Approve and schedule" : isMsg ? (email ? "Approve and send email" : "Approve and send text") : "Approve"}</button>
         <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide("dismiss")}>Dismiss</button>
         {msg && <span role="alert" className="small err-text">{msg}</span>}
