@@ -6,16 +6,19 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "motion": "tsx motion/cli.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
+    "@fontsource/inter": "^5.3.1",
     "@supabase/ssr": "^0.7.0",
     "@supabase/supabase-js": "^2.57.4",
     "next": "^15.5.29",
+    "playwright-core": "^1.66.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4.6.7"
@@ -23,6 +26,7 @@
   "devDependencies": {
     "@types/node": "^22.18.1",
     "@types/react": "^19.1.12",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.2"
   },
   "private": true

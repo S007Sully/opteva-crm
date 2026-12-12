@@ -1,0 +1,81 @@
+{
+  "format": "9:16",
+  "fps": 30,
+  "segments": [
+    {
+      "duration": 3,
+      "transition": "fade",
+      "elements": [
+        {
+          "template": "hook",
+          "props": {
+            "text": "Stop *losing leads* while you sleep",
+            "kicker": "Small business tip"
+          }
+        },
+        {
+          "template": "progress",
+          "props": {}
+        }
+      ]
+    },
+    {
+      "duration": 3.5,
+      "elements": [
+        {
+          "template": "stat",
+          "props": {
+            "value": 78,
+            "suffix": "%",
+            "label": "of customers buy from the first business that replies",
+            "caption": "Speed matters"
+          }
+        }
+      ]
+    },
+    {
+      "duration": 5,
+      "background": "brand",
+      "elements": [
+        {
+          "template": "steps",
+          "props": {
+            "title": "How it works",
+            "steps": [
+              "A lead comes in",
+              "The agent replies in seconds",
+              "You approve the booking"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "duration": 4.5,
+      "elements": [
+        {
+          "template": "quote",
+          "props": {
+            "quote": "I woke up to three booked appointments I never had to chase.",
+            "name": "Dana R.",
+            "role": "Salon owner"
+          }
+        }
+      ]
+    },
+    {
+      "duration": 3.5,
+      "transition": "fade",
+      "elements": [
+        {
+          "template": "cta",
+          "props": {
+            "headline": "Ready to *stop chasing* leads?",
+            "button": "Book a free call",
+            "handle": "@opteva"
+          }
+        }
+      ]
+    }
+  ]
+}
