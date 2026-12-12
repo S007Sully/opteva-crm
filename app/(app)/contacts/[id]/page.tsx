@@ -10,6 +10,7 @@ import { TaskCheck } from "@/components/TaskCheck";
 import { AiBrief } from "@/components/AiBrief";
 import { CustomFields } from "@/components/CustomFields";
 import type { FieldDef } from "@/lib/fields";
+import { LocalTime } from "@/components/LocalTime";
 
 export const maxDuration = 60;
 
@@ -17,13 +18,14 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
   const { id } = await params;
   const ctx = await getContext();
   const sb = await supabaseServer();
-  const [{ data: c }, acts, deals, tasks, stages, defs] = await Promise.all([
+  const [{ data: c }, acts, deals, tasks, stages, defs, appts] = await Promise.all([
     sb.from("crm_contacts").select("*").eq("id", id).maybeSingle(),
     sb.from("crm_activities").select("id, kind, direction, body, created_at").eq("contact_id", id).order("created_at", { ascending: false }).limit(50),
     sb.from("crm_deals").select("id, title, value, status, crm_stages(name, pipeline_name)").eq("contact_id", id).order("created_at", { ascending: false }),
     sb.from("crm_tasks").select("id, title, due_at, done").eq("contact_id", id).order("done").order("due_at"),
     sb.from("crm_stages").select("id, name, ghl_pipeline_id, pipeline_name").eq("location_id", ctx.current!.id).order("pipeline_position").order("position"),
     sb.from("crm_field_defs").select("id, key, label, type, options").eq("location_id", ctx.current!.id).order("position"),
+      sb.from("crm_appointments").select("id, title, start_at, status").eq("contact_id", id).order("start_at", { ascending: false }).limit(6),
   ]);
   if (!c) notFound();
   const suggestions = ctx.canWrite ? await knownTags() : [];
@@ -95,6 +97,19 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
                 <button className="btn btn-ghost btn-sm">Add</button>
               </form>
             )}
+          </div>
+
+          <div className="card">
+            <h2>Appointments {ctx.canWrite && <Link href={`/calendar?contact=${id}`}>Book</Link>}</h2>
+            <div className="list">
+              {(appts.data ?? []).map((a) => (
+                <div className="list-item" key={a.id}>
+                  <div className="body"><strong>{a.title}</strong><p><LocalTime iso={a.start_at} /></p></div>
+                  <span className={`pill ${a.status === "cancelled" ? "lead" : a.status === "noshow" ? "overdue" : a.status === "booked" ? "today" : "customer"}`}>{a.status === "noshow" ? "No-show" : a.status}</span>
+                </div>
+              ))}
+              {!appts.data?.length && <p className="muted small" style={{ margin: 0 }}>No appointments.</p>}
+            </div>
           </div>
 
           <div className="card">

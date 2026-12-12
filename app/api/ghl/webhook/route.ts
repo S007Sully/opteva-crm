@@ -5,6 +5,7 @@ import { smsKeyword } from "@/lib/optout";
 import { ghl, V_CONVERSATIONS } from "@/lib/ghl";
 import { mapMessage } from "@/lib/messages";
 import { isMissedCall } from "@/lib/calls";
+import { mapAppointment } from "@/lib/calendar";
 import { enqueueAgents, processRuns } from "@/lib/agents/runtime";
 
 export const maxDuration = 30;
@@ -12,7 +13,7 @@ export const maxDuration = 30;
 /**
  * GHL -> CRM sync. Point a GHL webhook (or workflow "Webhook" action) at
  *   /api/ghl/webhook?secret=<GHL_WEBHOOK_SECRET>
- * Handles: ContactCreate/Update, OpportunityCreate/Update/StageUpdate, InboundMessage/OutboundMessage.
+ * Handles: ContactCreate/Update, OpportunityCreate/Update/StageUpdate, InboundMessage/OutboundMessage, AppointmentCreate/Update/Delete.
  * Every write is an upsert keyed on the GHL id, so replays are safe.
  *
  * Two payload shapes are accepted:
@@ -222,6 +223,18 @@ export async function POST(req: NextRequest) {
       body: b.body ?? b.subject ?? (kind === "call" ? `Call ${b.status ?? ""}`.trim() : ""),
       created_at: b.dateAdded ?? new Date().toISOString(),
     }, { onConflict: "location_id,ghl_message_id", ignoreDuplicates: true });
+  } else if (type.startsWith("Appointment")) {
+    // AppointmentCreate / Update / Delete. The appointment may sit under `appointment` or at the top level.
+    const m = mapAppointment(b.appointment ?? b);
+    if (!m) { console.warn("[ghl-webhook] appointment event without an id or start time"); return NextResponse.json({ ok: true, ignored: "incomplete appointment" }); }
+    if (type === "AppointmentDelete") {
+      await db.from("crm_appointments").delete().eq("location_id", loc.id).eq("ghl_appointment_id", m.ghl_appointment_id);
+    } else {
+      const cid = m.ghl_contact_id ? await contactId(m.ghl_contact_id) : null;
+      const { ghl_contact_id: _drop, ...row } = m;
+      await db.from("crm_appointments").upsert({ ...base, ...row, ...(cid ? { contact_id: cid } : {}), updated_at: new Date().toISOString() }, { onConflict: "location_id,ghl_appointment_id" });
+    }
+    console.log("[ghl-webhook] appointment", { type, status: m.status });
   } else {
     return NextResponse.json({ ok: true, ignored: type });
   }
