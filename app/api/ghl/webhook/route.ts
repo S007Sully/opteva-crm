@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { smsKeyword } from "@/lib/optout";
 import { ghl, V_CONVERSATIONS } from "@/lib/ghl";
 import { mapMessage } from "@/lib/messages";
+import { isMissedCall } from "@/lib/calls";
 import { enqueueAgents, processRuns } from "@/lib/agents/runtime";
 
 export const maxDuration = 30;
@@ -68,7 +69,9 @@ function fromWorkflow(b: Body): Body {
     // Workflows send no message id, so build a stable one: the same reply inside the same minute is one message.
     const minute = new Date().toISOString().slice(0, 16);
     const messageId = str(cd.message_id) ?? "wf:" + createHash("sha1").update(`${contactId}|${msgBody ?? ""}|${minute}`).digest("hex").slice(0, 24);
-    Object.assign(out, { contactId, body: msgBody, messageType, messageId });
+    // A call has no text; its status word says whether it was answered.
+    const callStatus = messageType === "CALL" ? str(cd.call_status) ?? str(b.call_status) ?? str(cd.status) : undefined;
+    Object.assign(out, { contactId, body: msgBody ?? (callStatus ? `Call ${callStatus}` : undefined), messageType, messageId, ...(callStatus ? { status: callStatus } : {}) });
   } else {
     Object.assign(out, { id: contactId, ...contact });
   }
@@ -235,10 +238,13 @@ export async function POST(req: NextRequest) {
   // Agents. Queue a run for any switched-on agent that wants this contact, answer GHL straight away, and let the
   // run finish after the response. The cron sweep picks up anything this pass does not finish. Never blocks the sync.
   let agentRuns = 0;
+  // An inbound call that did not connect. The status word comes from GHL; if it is missing we cannot tell, so nothing fires.
+  const missedCall = type === "InboundMessage" && String(b.messageType ?? "").toUpperCase().includes("CALL") && isMissedCall(b.status ?? b.callStatus ?? b.body);
+  if (type === "InboundMessage" && String(b.messageType ?? "").toUpperCase().includes("CALL")) console.log("[ghl-webhook] call", { status: b.status ?? b.callStatus ?? null, missed: missedCall });
   try {
     const ghlId: string | undefined = wc?.contactId ?? (type.startsWith("Contact") ? b.id : b.contactId);
     if (ghlId && type !== "ContactDelete" && (type.startsWith("Contact") || type === "InboundMessage" || b.workflow)) {
-      const runs = await enqueueAgents(db, base as { agency_id: string; location_id: string }, await contactId(ghlId));
+      const runs = await enqueueAgents(db, base as { agency_id: string; location_id: string }, await contactId(ghlId), missedCall ? ["contact", "missed_call"] : ["contact"]);
       agentRuns = runs.length;
       if (runs.length) after(() => processRuns(runs));
     }

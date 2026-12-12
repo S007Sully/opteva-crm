@@ -10,7 +10,7 @@ import { supabaseAdmin } from "../supabase/server";
 import { brandFromProfile } from "../../motion/brand";
 import { enqueueRender } from "../render/jobs";
 import { planVideoSpec } from "./videoPlanner";
-import { ActionInput, AGENTS, LOOKBACK_DAYS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentDef, type Facts } from "./defs";
+import { ActionInput, AGENTS, LOOKBACK_DAYS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
 
 /**
  * The agent runtime: queue a run, let the model decide, then either wait for a person or act.
@@ -32,6 +32,7 @@ import { ActionInput, AGENTS, LOOKBACK_DAYS, canEmail, canText, Config, defaultC
 type Db = SupabaseClient;
 type Base = { agency_id: string; location_id: string };
 type Row = Record<string, any>;
+const cfgOf = (raw: unknown): AgentConfig => Config.safeParse(raw ?? {}).data ?? defaultConfig();
 
 export async function loadFacts(db: Db, contactId: string): Promise<(Facts & { id: string; location_id: string; agency_id: string; first_name: string | null; last_name: string | null; ghl_contact_id: string | null }) | null> {
   const touch = (dir: "inbound" | "outbound") => db.from("crm_activities").select("created_at, kind", { count: "exact" }).eq("contact_id", contactId).eq("direction", dir).in("kind", ["sms", "email", "call"]).order("created_at", { ascending: false }).limit(1);
@@ -43,21 +44,28 @@ export async function loadFacts(db: Db, contactId: string): Promise<(Facts & { i
   const lastIn = inn.data?.[0]?.created_at ?? null;
   // Messages and calls from us since they last wrote. Zero when they wrote last.
   const since = lastIn ? await db.from("crm_activities").select("id", { count: "exact", head: true }).eq("contact_id", contactId).eq("direction", "outbound").in("kind", ["sms", "email", "call"]).gt("created_at", lastIn) : null;
-  return { ...c, outbound: out.count ?? 0, inbound: inn.count ?? 0, lastOutboundAt: out.data?.[0]?.created_at ?? null, lastOutboundKind: out.data?.[0]?.kind ?? null, lastInboundAt: lastIn, unanswered: since ? since.count ?? 0 : out.count ?? 0 };
+  return { ...c, outbound: out.count ?? 0, inbound: inn.count ?? 0, lastOutboundAt: out.data?.[0]?.created_at ?? null, lastOutboundKind: out.data?.[0]?.kind ?? null, lastInboundAt: lastIn, lastInboundKind: inn.data?.[0]?.kind ?? null, unanswered: since ? since.count ?? 0 : out.count ?? 0 };
 }
 
 /** Called from the webhook. Queues a run for each switched-on contact agent that wants this contact. Returns the new run ids. */
-export async function enqueueAgents(db: Db, base: Base, contactId: string | null): Promise<string[]> {
+export async function enqueueAgents(db: Db, base: Base, contactId: string | null, events: AgentEvent[] = ["contact"]): Promise<string[]> {
   if (!contactId) return [];
-  const { data: agents } = await db.from("crm_agents").select("id, kind").eq("location_id", base.location_id).eq("enabled", true);
-  const mine = (agents ?? []).filter((a) => isKind(a.kind) && AGENTS[a.kind].scope === "contact" && !AGENTS[a.kind].sweep);
+  const { data: agents } = await db.from("crm_agents").select("id, kind, config").eq("location_id", base.location_id).eq("enabled", true);
+  const mine = (agents ?? []).filter((a) => isKind(a.kind) && AGENTS[a.kind].scope === "contact" && !AGENTS[a.kind].sweep && (AGENTS[a.kind].events ?? ["contact"]).some((e) => events.includes(e)));
   if (!mine.length) return [];
   const facts = await loadFacts(db, contactId);
   if (!facts) return [];
   const ids: string[] = [];
   for (const a of mine) {
     const def = AGENTS[a.kind as keyof typeof AGENTS];
-    if (def.eligible(facts, false)) continue;
+    if (def.eligible(facts, false, new Date(), cfgOf(a.config))) continue;
+    // One agent at a time per person: another agent started on them a moment ago, or something of theirs is already waiting.
+    const recent = new Date(Date.now() - 15 * 60_000).toISOString();
+    const [other, waiting] = await Promise.all([
+      db.from("crm_agent_runs").select("id", { count: "exact", head: true }).eq("contact_id", contactId).neq("agent_id", a.id).in("status", ["queued", "running", "done"]).gte("created_at", recent),
+      db.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("contact_id", contactId).in("status", ["pending", "executing"]),
+    ]);
+    if (other.count || waiting.count) continue;
     // ignoreDuplicates: a second webhook for the same lead inserts nothing and returns nothing.
     const { data } = await db.from("crm_agent_runs").upsert(
       { ...base, agent_id: a.id, contact_id: contactId, trigger: "webhook", dedupe_key: def.dedupe(contactId) },
@@ -176,7 +184,7 @@ export async function processRun(runId: string): Promise<void> {
     if (!agent || !isKind(kind)) return void await finish(db, runId, "failed", "This agent no longer exists.");
     if (!agent.enabled && !manual) return void await finish(db, runId, "skipped", "The agent was switched off before this ran.");
     const def = AGENTS[kind];
-    const cfg: AgentConfig = Config.safeParse(agent.config ?? {}).data ?? defaultConfig();
+    const cfg: AgentConfig = cfgOf(agent.config);
     const base: Base = { agency_id: run.agency_id, location_id: run.location_id };
     if (!process.env.ANTHROPIC_API_KEY) return void await finish(db, runId, "failed", "AI is not switched on. Add ANTHROPIC_API_KEY in Vercel and redeploy.");
 
@@ -209,6 +217,8 @@ export async function processRun(runId: string): Promise<void> {
       outboundBefore = facts.outbound; inboundBefore = facts.inbound ?? 0;
       const intro = def.kind === "follow_up"
         ? `Now: ${new Date().toISOString()}. ${manual && !facts.lastOutboundAt ? "A team member is testing you on this record; there has been no outreach yet, so write the first nudge as if there had." : `This is follow-up attempt ${Math.max(1, facts.unanswered ?? 1)} of ${cfg.max_touches}. Our last ${facts.lastOutboundKind ?? "message"} to them was ${day(facts.lastOutboundAt)}${facts.lastInboundAt ? `; they last wrote ${day(facts.lastInboundAt)}` : "; they have not written back"}.`}${manual ? " (A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
+        : def.kind === "missed_call"
+        ? `Now: ${new Date().toISOString()}. ${facts.lastInboundAt ? `They called at ${facts.lastInboundAt} and nobody answered.` : "A team member is testing you on this record; write the text as if they had just called and nobody answered."}${manual ? " (A team member is running you on this record; behave exactly as you would for a real call.)" : ""}`
         : `Now: ${new Date().toISOString()}. The lead just arrived${manual ? " (a team member is testing you on this record; behave exactly as you would for a real lead)" : ""}.`;
       const reads: Record<string, (i: Row) => Promise<string>> = {
         read_thread: async (i) => {
