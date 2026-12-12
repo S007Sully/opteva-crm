@@ -2,42 +2,72 @@
 import Link from "next/link";
 import { useActionState, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
+import { createPosts, decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
 
 export type ActionRow = { id: string; tool: string; title: string; detail: string | null; note: string | null; input: Record<string, unknown>; created_at: string; contactId: string | null; contactName: string; agentName: string; ago: string };
 export type AgentView = {
-  kind: string; name: string; blurb: string; trigger: string; enabled: boolean; mode: "approve" | "auto";
-  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number };
+  kind: string; scope: "contact" | "business"; name: string; blurb: string; trigger: string; enabled: boolean; mode: "approve" | "auto";
+  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number };
 };
 export type RunRow = { id: string; agentName: string; contactId: string | null; contactName: string; status: string; text: string | null; ago: string; trigger: string };
 
-/** Something an agent wants to do, waiting for a yes. A message can be edited first. */
+const pad = (n: number) => String(n).padStart(2, "0");
+/** An ISO time as the browser's datetime-local value, and back. Shown in the viewer's own time zone. */
+const toLocal = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fromLocal = (v: string) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
+
+/** Something an agent wants to do, waiting for a yes. A message or post can be reworded first. */
 export function Approval({ a }: { a: ActionRow }) {
   const router = useRouter();
   const isMsg = a.tool === "send_message";
+  const isPost = a.tool === "publish_post";
   const [body, setBody] = useState(String(a.input.body ?? ""));
   const [subject, setSubject] = useState(String(a.input.subject ?? ""));
+  const [variants, setVariants] = useState((a.input.variants ?? []) as { platform: string; text: string }[]);
+  const [image, setImage] = useState(String(a.input.image_url ?? ""));
+  const [when, setWhen] = useState(toLocal(String(a.input.schedule_at ?? "")));
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, start] = useTransition();
   const email = a.input.channel === "email";
   const decide = (d: "approve" | "dismiss") => start(async () => {
     setMsg(null);
-    const r = await decideAction(a.id, d, d === "approve" && isMsg ? { body, subject: email ? subject : null } : undefined).catch(() => ({ ok: false, message: "That did not go through." }));
+    let edit: Record<string, unknown> | undefined;
+    if (d === "approve" && isMsg) edit = { body, subject: email ? subject : null };
+    if (d === "approve" && isPost) {
+      const iso = fromLocal(when);
+      if (!iso) { setMsg("Pick a date and time."); return; }
+      edit = { variants, image_url: image.trim() || null, schedule_at: iso };
+    }
+    const r = await decideAction(a.id, d, edit).catch(() => ({ ok: false, message: "That did not go through." }));
     if (!r.ok) setMsg(r.message); else router.refresh();
   });
+  const empty = (isMsg && !body.trim()) || (isPost && variants.some((v) => !v.text.trim()));
   return (
     <div className="list-item" style={{ flexDirection: "column", gap: 8 }}>
       <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
         <strong>{a.title}{a.contactId && <> · <Link href={`/contacts/${a.contactId}`}>{a.contactName}</Link></>}</strong>
         <span className="muted small">{a.agentName} · {a.ago}</span>
       </div>
-      {isMsg ? <>
+      {isMsg && <>
         {email && <input className="input" aria-label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} />}
         <textarea className="textarea" aria-label="Message" value={body} onChange={(e) => setBody(e.target.value)} style={{ minHeight: email ? 130 : 70 }} />
-      </> : <p className="muted" style={{ margin: 0 }}>{a.detail}</p>}
+      </>}
+      {isPost && <>
+        {variants.map((v, i) => (
+          <div className="field" key={v.platform}>
+            <label htmlFor={`${a.id}_${i}`} style={{ textTransform: "capitalize" }}>{v.platform}</label>
+            <textarea id={`${a.id}_${i}`} className="textarea" value={v.text} onChange={(e) => setVariants(variants.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} style={{ minHeight: 90 }} />
+          </div>))}
+        {!!a.input.image_idea && <p className="muted small" style={{ margin: 0 }}><strong>Image idea:</strong> {String(a.input.image_idea)}</p>}
+        <div className="form-grid" style={{ width: "100%" }}>
+          <div className="field"><label htmlFor={`${a.id}_img`}>Image link (optional, https://)</label><input id={`${a.id}_img`} className="input" inputMode="url" placeholder="https://…" value={image} onChange={(e) => setImage(e.target.value)} /></div>
+          <div className="field"><label htmlFor={`${a.id}_when`}>Post at (your time)</label><input id={`${a.id}_when`} type="datetime-local" className="input" value={when} onChange={(e) => setWhen(e.target.value)} /></div>
+        </div>
+      </>}
+      {!isMsg && !isPost && <p className="muted" style={{ margin: 0 }}>{a.detail}</p>}
       {a.note && <span className="pill today" style={{ whiteSpace: "normal" }}>{a.note}</span>}
       <div className="row">
-        <button className="btn btn-primary btn-sm" disabled={busy || (isMsg && !body.trim())} onClick={() => decide("approve")}>{busy ? "Working…" : isMsg ? (email ? "Approve and send email" : "Approve and send text") : "Approve"}</button>
+        <button className="btn btn-primary btn-sm" disabled={busy || empty} onClick={() => decide("approve")}>{busy ? "Working…" : isPost ? "Approve and schedule" : isMsg ? (email ? "Approve and send email" : "Approve and send text") : "Approve"}</button>
         <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide("dismiss")}>Dismiss</button>
         {msg && <span role="alert" className="small err-text">{msg}</span>}
       </div>
@@ -53,11 +83,14 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
   const [state, act, pending] = useActionState<AgentState, FormData>(saveAgent, null);
   const [mode, setMode] = useState(v.mode);
   const [contact, setContact] = useState("");
+  const [brief, setBrief] = useState("");
+  const [count, setCount] = useState(v.config.posts_per_week);
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [testing, startTest] = useTransition();
+  const biz = v.scope === "business";
   const test = () => startTest(async () => {
     setTestMsg(null);
-    const r = await testAgent(v.kind, contact).catch(() => ({ ok: false, message: "The test did not finish." }));
+    const r = await (biz ? createPosts(brief, count) : testAgent(v.kind, contact)).catch(() => ({ ok: false, message: "That did not finish." }));
     setTestMsg({ ok: r.ok, text: r.message });
     router.refresh();
   });
@@ -73,16 +106,22 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
         <div className="field"><label htmlFor={`${v.kind}_mode`}>Autonomy</label>
           <select id={`${v.kind}_mode`} name="mode" className="select" value={mode} onChange={(e) => setMode(e.target.value as "approve" | "auto")}>
             <option value="approve">Ask me first (recommended)</option><option value="auto">Send by itself</option></select></div>
-        {mode === "auto" && <div className="notice" style={{ gridColumn: "1 / -1" }}>It will text and email new leads without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone the team already contacted still waits for you.</div>}
-        <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_book`}>Booking link</label>
-          <input id={`${v.kind}_book`} name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" defaultValue={v.config.booking_link} maxLength={300} /></div>
+        {mode === "auto" && <div className="notice" style={{ gridColumn: "1 / -1" }}>{biz ? "It will schedule posts to your live accounts without anyone looking, in your business name. Anything with a [placeholder] still waits for you." : "It will text and email new leads without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone the team already contacted still waits for you."}</div>}
+        {!biz && <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_book`}>Booking link</label>
+          <input id={`${v.kind}_book`} name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" defaultValue={v.config.booking_link} maxLength={300} /></div>}
+        {biz && <>
+          <div className="field"><label htmlFor={`${v.kind}_wk`}>Every Monday</label>
+            <label className="row" style={{ fontWeight: 400, color: "var(--ink)" }}><input id={`${v.kind}_wk`} type="checkbox" name="weekly" defaultChecked={v.config.weekly} /> Plan the week's posts on its own</label></div>
+          <div className="field"><label htmlFor={`${v.kind}_ppw`}>Posts per week</label>
+            <input id={`${v.kind}_ppw`} name="posts_per_week" type="number" min={1} max={14} className="input" defaultValue={v.config.posts_per_week} /></div>
+        </>}
         <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_ins`}>Your instructions</label>
           <textarea id={`${v.kind}_ins`} name="instructions" className="textarea" maxLength={2000} defaultValue={v.config.instructions}
-            placeholder="What you sell, how you want to sound, what to offer first, what never to say. For example: Free 15 minute consult. Friendly, not pushy. Never mention pricing." /></div>
-        <div className="field"><label htmlFor={`${v.kind}_from`}>Send between</label>
+            placeholder={biz ? "Topics to cover, offers to push, things to avoid. For example: Lean on before-and-after stories. Promote the December booking special. Never post about pricing." : "What you sell, how you want to sound, what to offer first, what never to say. For example: Free 15 minute consult. Friendly, not pushy. Never mention pricing."} /></div>
+        {!biz && <div className="field"><label htmlFor={`${v.kind}_from`}>Send between</label>
           <div className="row"><select id={`${v.kind}_from`} name="window_start" className="select" defaultValue={v.config.window_start} style={{ width: "auto" }}>{hours.slice(0, 24).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select>
             <span className="muted">and</span>
-            <select name="window_end" aria-label="Send until" className="select" defaultValue={v.config.window_end} style={{ width: "auto" }}>{hours.slice(1).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select></div></div>
+            <select name="window_end" aria-label="Send until" className="select" defaultValue={v.config.window_end} style={{ width: "auto" }}>{hours.slice(1).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select></div></div>}
         <div className="field"><label htmlFor={`${v.kind}_tz`}>Time zone</label>
           <input id={`${v.kind}_tz`} name="tz" className="input" defaultValue={v.config.tz} placeholder="America/New_York" maxLength={60} /></div>
         <div className="row" style={{ gridColumn: "1 / -1" }}>
@@ -91,10 +130,17 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
         </div>
       </form>
       <div className="row" style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
-        <select className="select" aria-label="Try it on a contact" value={contact} onChange={(e) => setContact(e.target.value)} style={{ flex: 1, minWidth: 180 }}>
-          <option value="">Try it on a contact…</option>{contacts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
-        <button type="button" className="btn btn-ghost btn-sm" disabled={!contact || testing} onClick={test}>{testing ? "Thinking…" : "Run a test"}</button>
-        <span className="muted small" style={{ flexBasis: "100%" }}>A test never sends. It lands in the approvals above for you to read.</span>
+        {biz ? <>
+          <textarea className="textarea" aria-label="What should the posts be about?" placeholder="What should the posts be about? Leave it empty to use your brand profile and instructions." value={brief} onChange={(e) => setBrief(e.target.value)} maxLength={3000} style={{ flexBasis: "100%", minHeight: 64 }} />
+          <label className="row small muted">Posts <input type="number" min={1} max={14} className="input" value={count} onChange={(e) => setCount(Number(e.target.value) || 1)} style={{ width: 70 }} /></label>
+          <button type="button" className="btn btn-primary btn-sm" disabled={testing} onClick={test}>{testing ? "Writing…" : "Create posts now"}</button>
+          <span className="muted small" style={{ flexBasis: "100%" }}>Nothing is published. Each post appears above for you to read, reword and schedule. It writes for the accounts you have connected in GHL.</span>
+        </> : <>
+          <select className="select" aria-label="Try it on a contact" value={contact} onChange={(e) => setContact(e.target.value)} style={{ flex: 1, minWidth: 180 }}>
+            <option value="">Try it on a contact…</option>{contacts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={!contact || testing} onClick={test}>{testing ? "Thinking…" : "Run a test"}</button>
+          <span className="muted small" style={{ flexBasis: "100%" }}>A test never sends. It lands in the approvals above for you to read.</span>
+        </>}
         {testMsg && <span role={testMsg.ok ? "status" : "alert"} className={`small ${testMsg.ok ? "muted" : "err-text"}`} style={{ flexBasis: "100%" }}>{testMsg.text}</span>}
       </div>
     </div>

@@ -5,21 +5,25 @@ import { fullName } from "../context";
 import { ghl } from "../ghl";
 import { BETAS, MODEL } from "../model";
 import { deliver } from "../send";
+import { listAccounts, normPlatform, publishPost } from "../social";
 import { supabaseAdmin } from "../supabase/server";
-import { ActionInput, AGENTS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, OUTBOUND, TOOLS, type ActionTool, type AgentConfig, type Facts } from "./defs";
+import { ActionInput, AGENTS, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, weekKey, type ActionTool, type AgentConfig, type AgentDef, type Facts } from "./defs";
 
 /**
  * The agent runtime: queue a run, let the model decide, then either wait for a person or act.
  *
- *   enqueueAgents  called by the GHL webhook. Cheap checks only, then one queued row per agent. A unique key stops duplicates.
- *   processRun     claims one queued run, asks the model for ONE decision, records every action it asked for.
+ *   enqueueAgents  called by the GHL webhook. Cheap checks only, then one queued row per contact agent. A unique key stops duplicates.
+ *   sweepAgentRuns called by cron. Finishes leftovers and starts each business agent's weekly plan.
+ *   processRun     claims one queued run, asks the model for its decision, records every action it asked for.
  *   executeAction  does one recorded action. Used by auto mode here and by a person's Approve button.
  *
+ * Two kinds of agent. A "contact" agent (Speed to lead) reacts to one person and can only act on that person.
+ * A "business" agent (Social) works on the whole business and has no contact.
+ *
  * Guardrails live here, not in the prompt:
- *   - The model can only act on the contact the run is about.
- *   - Internal actions (tasks, notes) run at once. Anything that reaches a person waits for approval unless the agent is in auto mode.
- *   - Even in auto mode a message waits if it has a [placeholder], falls outside sending hours, or someone from the team has contacted them since.
- *   - A test run from the screen never auto-sends.
+ *   - Internal actions (tasks, notes) run at once. Anything that reaches the outside world (a message, a post) waits for approval unless the agent is in auto mode.
+ *   - Even in auto mode it waits if the text has a [placeholder], if a message falls outside sending hours, or if the team contacted that person since.
+ *   - A run a person started from the screen never auto-sends.
  *   - Opt-outs are enforced in deliver(), the same path every other send uses.
  */
 type Db = SupabaseClient;
@@ -34,55 +38,77 @@ export async function loadFacts(db: Db, contactId: string): Promise<(Facts & { i
   return c ? { ...c, outbound: out.count ?? 0 } : null;
 }
 
-/** Called from the webhook. Queues a run for each switched-on agent that wants this contact. Returns the new run ids. */
+/** Called from the webhook. Queues a run for each switched-on contact agent that wants this contact. Returns the new run ids. */
 export async function enqueueAgents(db: Db, base: Base, contactId: string | null): Promise<string[]> {
   if (!contactId) return [];
   const { data: agents } = await db.from("crm_agents").select("id, kind").eq("location_id", base.location_id).eq("enabled", true);
-  if (!agents?.length) return [];
+  const mine = (agents ?? []).filter((a) => isKind(a.kind) && AGENTS[a.kind].scope === "contact");
+  if (!mine.length) return [];
   const facts = await loadFacts(db, contactId);
   if (!facts) return [];
   const ids: string[] = [];
-  for (const a of agents) {
-    if (!isKind(a.kind) || AGENTS[a.kind].eligible(facts, false)) continue;
+  for (const a of mine) {
+    const def = AGENTS[a.kind as keyof typeof AGENTS];
+    if (def.eligible(facts, false)) continue;
     // ignoreDuplicates: a second webhook for the same lead inserts nothing and returns nothing.
     const { data } = await db.from("crm_agent_runs").upsert(
-      { ...base, agent_id: a.id, contact_id: contactId, trigger: "webhook", dedupe_key: AGENTS[a.kind].dedupe(contactId) },
+      { ...base, agent_id: a.id, contact_id: contactId, trigger: "webhook", dedupe_key: def.dedupe(contactId) },
       { onConflict: "agent_id,dedupe_key", ignoreDuplicates: true }).select("id");
     for (const r of data ?? []) ids.push(r.id);
   }
   return ids;
 }
 
-/** Queue a run a person asked for. Always gets its own key, ignores freshness, and never auto-sends. */
-export async function enqueueManual(db: Db, agent: { id: string; agency_id: string; location_id: string }, contactId: string): Promise<string | null> {
+/** Queue a run a person asked for. Always gets its own key, ignores freshness, and never auto-sends. `input` carries a business agent's brief. */
+export async function enqueueManual(db: Db, agent: { id: string; agency_id: string; location_id: string }, contactId: string | null, input?: Row): Promise<string | null> {
   const { data } = await db.from("crm_agent_runs").insert({
     agency_id: agent.agency_id, location_id: agent.location_id, agent_id: agent.id, contact_id: contactId,
-    trigger: "manual", dedupe_key: `manual:${contactId}:${Date.now()}`,
+    trigger: "manual", dedupe_key: `manual:${contactId ?? "business"}:${Date.now()}`, input: input ?? null,
   }).select("id").single();
   return data?.id ?? null;
 }
 
 export async function processRuns(ids: string[]) { for (const id of ids) await processRun(id).catch((e) => console.warn("[agents] run crashed", id, e instanceof Error ? e.message : "unknown")); }
 
-/** Cron safety net: finish runs the webhook queued but did not complete, and close out runs that died mid-flight. */
-export async function sweepAgentRuns(budgetMs = 50_000) {
+/** Monday morning, in each business's own time zone: queue the weekly plan for every business agent that has it switched on. One per week. */
+async function startWeeklyPlans(db: Db, now = new Date()): Promise<string[]> {
+  const { data: agents } = await db.from("crm_agents").select("id, agency_id, location_id, kind, config").eq("enabled", true);
+  const ids: string[] = [];
+  for (const a of agents ?? []) {
+    if (!isKind(a.kind) || AGENTS[a.kind].scope !== "business") continue;
+    const cfg = Config.safeParse(a.config ?? {}).data ?? defaultConfig();
+    if (!cfg.weekly || !isMondayMorning(now, cfg.tz)) continue;
+    const { data } = await db.from("crm_agent_runs").upsert(
+      { agency_id: a.agency_id, location_id: a.location_id, agent_id: a.id, trigger: "schedule", dedupe_key: weekKey(now, cfg.tz), input: { brief: "", count: cfg.posts_per_week } },
+      { onConflict: "agent_id,dedupe_key", ignoreDuplicates: true }).select("id");
+    for (const r of data ?? []) ids.push(r.id);
+  }
+  return ids;
+}
+
+/** Cron safety net: finish runs the webhook queued but did not complete, start weekly plans, and close out runs that died mid-flight. */
+export async function sweepAgentRuns(budgetMs = 30_000) {
   const db = supabaseAdmin();
   const deadline = Date.now() + budgetMs;
   // A run still "running" after five minutes died. Whatever it already did is in crm_agent_actions; it is not retried.
-  const dead = await db.from("crm_agent_runs").update({ status: "failed", error: "Interrupted. Check this contact's timeline before trying again.", finished_at: new Date().toISOString() })
+  const dead = await db.from("crm_agent_runs").update({ status: "failed", error: "Interrupted. Check what it already did before trying again.", finished_at: new Date().toISOString() })
     .eq("status", "running").lt("started_at", new Date(Date.now() - 5 * 60_000).toISOString()).select("id");
-  // Queued for 20 seconds or more means the webhook's own pass did not pick it up.
+  const planned = await startWeeklyPlans(db).catch(() => [] as string[]);
+  // Queued for 20 seconds or more means the webhook's own pass did not pick it up. Weekly plans start right away.
   const { data: due } = await db.from("crm_agent_runs").select("id").eq("status", "queued").lt("created_at", new Date(Date.now() - 20_000).toISOString()).order("created_at").limit(10);
+  const todo = [...new Set([...planned, ...(due ?? []).map((r) => r.id)])];
   let processed = 0;
-  for (const r of due ?? []) {
+  for (const id of todo) {
     if (Date.now() > deadline) break;
-    await processRun(r.id).catch(() => null); processed++;
+    await processRun(id).catch(() => null); processed++;
   }
-  return { processed, closed: dead.data?.length ?? 0 };
+  return { processed, planned: planned.length, closed: dead.data?.length ?? 0 };
 }
 
 const finish = (db: Db, id: string, status: "done" | "skipped" | "failed", text: string) =>
   db.from("crm_agent_runs").update({ status, ...(status === "failed" ? { error: text.slice(0, 500) } : { summary: text.slice(0, 500) }), finished_at: new Date().toISOString() }).eq("id", id);
+
+const hour = (h: number) => `${((h + 11) % 12) + 1}${h % 24 < 12 ? "am" : "pm"}`;
 
 export async function processRun(runId: string): Promise<void> {
   const db = supabaseAdmin();
@@ -98,87 +124,145 @@ export async function processRun(runId: string): Promise<void> {
     const def = AGENTS[kind];
     const cfg: AgentConfig = Config.safeParse(agent.config ?? {}).data ?? defaultConfig();
     const base: Base = { agency_id: run.agency_id, location_id: run.location_id };
-
-    const facts = run.contact_id ? await loadFacts(db, run.contact_id) : null;
-    if (!facts || facts.location_id !== run.location_id) return void await finish(db, runId, "skipped", "The contact is gone.");
-    const why = def.eligible(facts, manual);
-    if (why) return void await finish(db, runId, "skipped", why);
     if (!process.env.ANTHROPIC_API_KEY) return void await finish(db, runId, "failed", "AI is not switched on. Add ANTHROPIC_API_KEY in Vercel and redeploy.");
 
-    const [dossier, loc, brand] = await Promise.all([
-      buildDossier(db, run.contact_id),
-      db.from("locations").select("clinic_name").eq("id", run.location_id).maybeSingle(),
-      db.from("brand_profiles").select("voice_json, banned_phrases").eq("location_id", run.location_id).limit(1).maybeSingle(),
-    ]);
-    if (!dossier) return void await finish(db, runId, "skipped", "The contact is gone.");
-    const biz = loc.data?.clinic_name ?? "the business";
-    const v = (brand.data?.voice_json ?? {}) as Record<string, unknown>;
-    const voice = [typeof v.brandVoice === "string" ? clip(v.brandVoice, 1200) : "", (brand.data?.banned_phrases ?? []).length ? `Never use: ${(brand.data!.banned_phrases as string[]).join("; ")}` : ""].filter(Boolean).join("\n");
-
+    const { data: loc } = await db.from("locations").select("clinic_name").eq("id", run.location_id).maybeSingle();
+    const biz = loc?.clinic_name ?? "the business";
     const ai = new Anthropic();
-    const res = await ai.beta.messages.create({
-      model: MODEL, max_tokens: 4000, betas: BETAS, fallbacks: "default",
-      system: def.system(biz, cfg, voice),
-      messages: [{ role: "user", content: `Now: ${new Date().toISOString()}. The lead just arrived${manual ? " (a team member is testing you on this record; behave exactly as you would for a real lead)" : ""}.\n\n<lead_record>\n${dossier.text}\n</lead_record>\n\nDecide what to do. Use your tools.` }],
-      tools: def.tools.map((t) => TOOLS[t]), tool_choice: { type: "any" }, output_config: { effort: "low" },
+    const ask = (system: string, user: string, maxTokens: number, effort: "low" | "medium") => ai.beta.messages.create({
+      model: MODEL, max_tokens: maxTokens, betas: BETAS, fallbacks: "default", system, messages: [{ role: "user", content: user }],
+      tools: def.tools.map((t) => TOOLS[t]), tool_choice: { type: "any" }, output_config: { effort },
     });
-    if (res.stop_reason === "refusal") return void await finish(db, runId, "skipped", "The AI declined to handle this contact.");
 
-    const name = fullName(facts);
-    const wanted: { tool: ActionTool; input: Row }[] = [];
+    let wanted: { tool: ActionTool; input: Row }[] = [];
     let nothing = "";
-    let sends = 0;
-    for (const b of res.content) {
-      if (b.type !== "tool_use") continue;
-      if (b.name === "do_nothing") { nothing = clip(String((b.input as Row)?.reason ?? ""), 300) || "No action needed."; continue; }
-      if (!(b.name in ActionInput) || !def.tools.includes(b.name)) continue;
-      const tool = b.name as ActionTool;
-      const p = ActionInput[tool].safeParse(b.input);
-      if (!p.success) continue;
-      if (tool === "send_message") {
-        const m = p.data as { channel: "sms" | "email"; subject: string | null; body: string };
-        // One message only, and only on a channel this contact can actually receive.
-        if (sends++ > 0 || (m.channel === "sms" ? !canText(facts) : !canEmail(facts)) || (m.channel === "email" && !m.subject?.trim())) continue;
+    let name = biz;
+    const reason = (b: Anthropic.Beta.BetaContentBlock) => clip(String((b as { input?: Row }).input?.reason ?? ""), 300) || "No action needed.";
+
+    if (def.scope === "contact") {
+      const facts = run.contact_id ? await loadFacts(db, run.contact_id) : null;
+      if (!facts || facts.location_id !== run.location_id) return void await finish(db, runId, "skipped", "The contact is gone.");
+      const why = def.eligible(facts, manual);
+      if (why) return void await finish(db, runId, "skipped", why);
+      const [dossier, brand] = await Promise.all([buildDossier(db, run.contact_id), db.from("brand_profiles").select("voice_json, banned_phrases").eq("location_id", run.location_id).limit(1).maybeSingle()]);
+      if (!dossier) return void await finish(db, runId, "skipped", "The contact is gone.");
+      const v = (brand.data?.voice_json ?? {}) as Record<string, unknown>;
+      const voice = [typeof v.brandVoice === "string" ? clip(v.brandVoice, 1200) : "", (brand.data?.banned_phrases ?? []).length ? `Never use: ${(brand.data!.banned_phrases as string[]).join("; ")}` : ""].filter(Boolean).join("\n");
+      const res = await ask(def.system(biz, cfg, voice),
+        `Now: ${new Date().toISOString()}. The lead just arrived${manual ? " (a team member is testing you on this record; behave exactly as you would for a real lead)" : ""}.\n\n<lead_record>\n${dossier.text}\n</lead_record>\n\nDecide what to do. Use your tools.`, 4000, "low");
+      if (res.stop_reason === "refusal") return void await finish(db, runId, "skipped", "The AI declined to handle this contact.");
+      name = fullName(facts);
+      let sends = 0;
+      for (const b of res.content) {
+        if (b.type !== "tool_use") continue;
+        if (b.name === "do_nothing") { nothing = reason(b); continue; }
+        if (!(b.name in ActionInput) || !def.tools.includes(b.name)) continue;
+        const tool = b.name as ActionTool;
+        const p = ActionInput[tool].safeParse(b.input);
+        if (!p.success) continue;
+        if (tool === "send_message") {
+          const m = p.data as { channel: "sms" | "email"; subject: string | null; body: string };
+          // One message only, and only on a channel this contact can actually receive.
+          if (sends++ > 0 || (m.channel === "sms" ? !canText(facts) : !canEmail(facts)) || (m.channel === "email" && !m.subject?.trim())) continue;
+        }
+        wanted.push({ tool, input: p.data as Row });
       }
-      wanted.push({ tool, input: p.data as Row });
+    } else {
+      wanted = await planPosts({ db, run, cfg, def, biz, ask, nothing: (t) => { nothing = t; } }).then((r) => {
+        if ("fail" in r) throw new Failure(r.fail);
+        return r.wanted;
+      });
     }
     if (!wanted.length) return void await finish(db, runId, "done", nothing ? `No action: ${nothing}` : "The agent chose not to act.");
-
-    // Internal actions first, so a task exists even if the message is still waiting.
-    wanted.sort((a, b) => Number(OUTBOUND.includes(a.tool)) - Number(OUTBOUND.includes(b.tool)));
-    const auto = agent.mode === "auto" && !manual;
-    const summary: string[] = [];
-    for (const w of wanted) {
-      const [title, detail] = describe(w.tool, w.input, name);
-      const outbound = OUTBOUND.includes(w.tool);
-      // Decide whether this goes now or waits, and keep the reason so the screen can say why.
-      let hold: string | null = null;
-      if (outbound) {
-        if (!auto) hold = manual ? "Test run: waits for you." : null;
-        else if (/\[[^\]\n]{1,40}\]/.test(String(w.input.body))) hold = "It has a [placeholder] a person needs to fill in.";
-        else if (!inSendWindow(cfg)) hold = `Outside sending hours (${hour(cfg.window_start)} to ${hour(cfg.window_end)}). Approve to send now.`;
-        else if ((await loadFacts(db, run.contact_id))!.outbound > 0) hold = "The team contacted them while the agent was thinking.";
-      }
-      const goNow = !outbound || (auto && !hold);
-      const { data: act } = await db.from("crm_agent_actions").insert({
-        ...base, run_id: runId, agent_id: agent.id, contact_id: run.contact_id, tool: w.tool, input: w.input, title, detail,
-        status: goNow ? "executing" : "pending", auto: goNow && outbound, note: hold,
-        ...(goNow ? { decided_at: new Date().toISOString() } : {}),
-      }).select("*").single();
-      if (!act) continue;
-      if (goNow) {
-        const r = await executeAction(db, act, null);
-        await db.from("crm_agent_actions").update({ status: r.ok ? "done" : "failed", result: r.message }).eq("id", act.id);
-        summary.push(r.ok ? title : `${title} failed: ${r.message}`);
-      } else summary.push(`${title} (waiting for approval)`);
-    }
-    await finish(db, runId, "done", summary.join(". "));
+    await commit({ db, run, agent, cfg, base, wanted, auto: agent.mode === "auto" && !manual, name });
   } catch (e) {
-    await finish(db, runId, "failed", explain(e));
+    await finish(db, runId, "failed", e instanceof Failure ? e.message : explain(e));
   }
 }
 
-const hour = (h: number) => `${((h + 11) % 12) + 1}${h % 24 < 12 ? "am" : "pm"}`;
+class Failure extends Error {}
+
+/** The social agent's thinking: what is connected, what was posted lately, what the brand sounds like. Returns the posts to propose. */
+async function planPosts(a: { db: Db; run: Row; cfg: AgentConfig; def: AgentDef; biz: string; ask: (system: string, user: string, maxTokens: number, effort: "low" | "medium") => Promise<Anthropic.Beta.BetaMessage>; nothing: (t: string) => void }): Promise<{ wanted: { tool: ActionTool; input: Row }[] } | { fail: string }> {
+  const { db, run, cfg, def, biz } = a;
+  const acc = await listAccounts(run.location_id);
+  if (!acc.ok) return { fail: acc.error };
+  if (!acc.accounts.length) return { fail: "No social accounts are connected in GHL for this business. Connect them in GHL's Social Planner first." };
+  const platforms = [...new Set(acc.accounts.map((x) => x.platform))];
+
+  const [brandRow, recent] = await Promise.all([
+    db.from("brand_profiles").select("voice_json, pillars, banned_phrases, goals, notes").eq("location_id", run.location_id).limit(1).maybeSingle(),
+    db.from("crm_agent_actions").select("input, created_at").eq("location_id", run.location_id).eq("tool", "publish_post").in("status", ["done", "pending"]).order("created_at", { ascending: false }).limit(15),
+  ]);
+  const b = brandRow.data; const v = (b?.voice_json ?? {}) as Record<string, unknown>;
+  const line = (label: string, val: unknown, max = 600) => { const t = typeof val === "string" ? val : val == null ? "" : JSON.stringify(val); return t && t !== "[]" && t !== "{}" ? `${label}: ${clip(t, max)}` : null; };
+  const brand = [line("Industry", v.industry), line("Audience", v.audience), line("Brand voice", v.brandVoice, 1500), line("Goals", b?.goals ?? v.goals), line("Website", v.website),
+    line("Content pillars", b?.pillars, 1200), line("Never use these phrases", (b?.banned_phrases ?? []).join("; ")), line("Notes", b?.notes, 4000)].filter(Boolean).join("\n");
+
+  const input = (run.input ?? {}) as { brief?: string; count?: number };
+  const count = Math.min(14, Math.max(1, Math.round(Number(input.count) || cfg.posts_per_week)));
+  const lp = localParts(new Date(), cfg.tz);
+  const seen = (recent.data ?? []).map((r) => `- ${clip(((r.input as Row)?.variants?.[0]?.text as string) ?? "", 140)}`).join("\n");
+  const user = [
+    `Business time zone: ${cfg.tz}. Right now it is ${lp.weekday} ${lp.y}-${String(lp.m).padStart(2, "0")}-${String(lp.d).padStart(2, "0")}, hour ${lp.hour}. Today is ${new Date().toISOString()}.`,
+    `Connected platforms: ${platforms.join(", ")}.`,
+    `Make ${count} post${count === 1 ? "" : "s"}, spread over the next ${count <= 7 ? 7 : 14} days.`,
+    `<brief>\n${clip(input.brief, 3000) || "No specific brief. Draw on the brand profile and the owner's instructions."}\n</brief>`,
+    `<recent_posts>\n${seen || "(none yet)"}\n</recent_posts>`,
+    "Plan the posts. Use publish_post once per post.",
+  ].join("\n\n");
+  const res = await a.ask(def.system(biz, cfg, brand), user, 12000, "medium");
+  if (res.stop_reason === "refusal") return { fail: "The AI declined to write these posts." };
+
+  const wanted: { tool: ActionTool; input: Row }[] = [];
+  const have = new Set(platforms);
+  const soon = Date.now() + 10 * 60_000;
+  for (const blk of res.content) {
+    if (blk.type !== "tool_use") continue;
+    if (blk.name === "do_nothing") { a.nothing(clip(String((blk.input as Row)?.reason ?? ""), 300) || "No posts needed."); continue; }
+    if (blk.name !== "publish_post" || wanted.length >= count) continue;
+    const p = ActionInput.publish_post.safeParse(blk.input);
+    if (!p.success || new Date(p.data.schedule_at).getTime() < soon) continue;
+    // Only networks that are actually connected, and one version each.
+    const seenP = new Set<string>();
+    const variants = p.data.variants.filter((x) => { const n = normPlatform(x.platform); if (!have.has(n) || seenP.has(n)) return false; seenP.add(n); return true; });
+    if (variants.length) wanted.push({ tool: "publish_post", input: { ...p.data, variants } });
+  }
+  return { wanted };
+}
+
+/** Record what the agent wants to do. Internal things happen now; anything outward waits for a person unless auto mode allows it. */
+async function commit(a: { db: Db; run: Row; agent: Row; cfg: AgentConfig; base: Base; wanted: { tool: ActionTool; input: Row }[]; auto: boolean; name: string }) {
+  const { db, run, agent, cfg, base, auto, name } = a;
+  // Internal actions first, so a task exists even if the message is still waiting.
+  const wanted = [...a.wanted].sort((x, y) => Number(OUTBOUND.includes(x.tool)) - Number(OUTBOUND.includes(y.tool)));
+  const summary: string[] = [];
+  for (const w of wanted) {
+    const [title, detail] = describe(w.tool, w.input, name);
+    const outbound = OUTBOUND.includes(w.tool);
+    // Auto mode only: why this one still waits. The reason is kept so the screen can say it.
+    let hold: string | null = null;
+    if (outbound && auto) {
+      if (/\[[^\]\n]{1,40}\]/.test(outboundText(w.tool, w.input))) hold = "It has a [placeholder] a person needs to fill in.";
+      else if (w.tool === "send_message" && !inSendWindow(cfg)) hold = `Outside sending hours (${hour(cfg.window_start)} to ${hour(cfg.window_end)}). Approve to send now.`;
+      else if (w.tool === "send_message" && run.contact_id && (await loadFacts(db, run.contact_id))!.outbound > 0) hold = "The team contacted them while the agent was thinking.";
+    }
+    const goNow = !outbound || (auto && !hold);
+    const { data: act } = await db.from("crm_agent_actions").insert({
+      ...base, run_id: run.id, agent_id: agent.id, contact_id: run.contact_id, tool: w.tool, input: w.input, title, detail,
+      status: goNow ? "executing" : "pending", auto: goNow && outbound, note: hold,
+      ...(goNow ? { decided_at: new Date().toISOString() } : {}),
+    }).select("*").single();
+    if (!act) continue;
+    if (goNow) {
+      const r = await executeAction(db, act, null);
+      await db.from("crm_agent_actions").update({ status: r.ok ? "done" : "failed", result: r.message }).eq("id", act.id);
+      summary.push(r.ok ? title : `${title} failed: ${r.message}`);
+    } else summary.push(`${title} (waiting for approval)`);
+  }
+  await finish(db, run.id, "done", summary.join(". "));
+}
+
 function explain(e: unknown) {
   if (e instanceof Anthropic.AuthenticationError) return "The Anthropic API key was rejected.";
   if (e instanceof Anthropic.RateLimitError) return "The AI was busy. Try this one again.";
@@ -191,6 +275,10 @@ export function describe(tool: ActionTool, i: Row, name: string): [string, strin
     case "send_message": return [`${i.channel === "sms" ? "Text" : "Email"} ${name}`, `${i.subject ? i.subject + "\n\n" : ""}${i.body}`];
     case "create_task": return ["Add follow-up task", `${i.title}, due in ${i.due_in_days} day${i.due_in_days === 1 ? "" : "s"}`];
     case "add_note": return ["Add note", String(i.body)];
+    case "publish_post": {
+      const v = (i.variants ?? []) as { platform: string; text: string }[];
+      return [`Post to ${v.map((x) => x.platform).join(", ")}`, `${v.map((x) => `${x.platform}: ${x.text}`).join("\n\n")}${i.image_idea ? `\n\nImage idea: ${i.image_idea}` : ""}\n\nScheduled ${i.schedule_at}`];
+    }
   }
 }
 
@@ -202,6 +290,11 @@ export async function executeAction(db: Db, a: Row, userId: string | null): Prom
   if (!p.success) return { ok: false, message: "That action was not valid." };
   const i = p.data as Row;
   const base: Base = { agency_id: a.agency_id, location_id: a.location_id };
+  // The one action that is about the business, not a contact.
+  if (tool === "publish_post") {
+    if (new Date(i.schedule_at).getTime() < Date.now() - 60_000) return { ok: false, message: "The scheduled time has passed. Pick a time in the future." };
+    return publishPost(a.location_id, { image_url: i.image_url, schedule_at: i.schedule_at, variants: i.variants }).catch(() => ({ ok: false, message: "That did not go through." }));
+  }
   if (!a.contact_id) return { ok: false, message: "No contact." };
   const { data: c } = await db.from("crm_contacts").select("id, ghl_contact_id").eq("id", a.contact_id).eq("location_id", a.location_id).maybeSingle();
   if (!c) return { ok: false, message: "The contact is gone." };

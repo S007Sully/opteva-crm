@@ -27,7 +27,7 @@ export default async function AgentsPage() {
   const views: AgentView[] = AGENT_KINDS.map((kind) => {
     const row = (agents.data ?? []).find((a) => a.kind === kind);
     const d = AGENTS[kind];
-    return { kind, name: d.name, blurb: d.blurb, trigger: d.trigger, enabled: !!row?.enabled, mode: row?.mode === "auto" ? "auto" : "approve",
+    return { kind, scope: d.scope, name: d.name, blurb: d.blurb, trigger: d.trigger, enabled: !!row?.enabled, mode: row?.mode === "auto" ? "auto" : "approve",
       config: row ? Config.safeParse(row.config ?? {}).data ?? defaultConfig() : defaultConfig() };
   });
   const queue: ActionRow[] = (pending.data ?? []).map((a) => ({
