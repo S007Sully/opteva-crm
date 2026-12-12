@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Approval, AgentCard, PackPicker, Rendering, type AgentView, type RunRow } from "@/components/Agents";
+import { Approval, AgentCard, PackPicker, ProspectImport, Rendering, type AgentView, type RunRow } from "@/components/Agents";
 import { ago, fullName, getContext } from "@/lib/context";
 import { AGENT_KINDS, AGENTS, Config, defaultConfig } from "@/lib/agents/defs";
 import { PACK_IDS, PACKS } from "@/lib/agents/packs";
@@ -18,6 +18,7 @@ export default async function AgentsPage() {
   if (!ctx.canWrite) return <div className="card empty"><strong>Agents are for the team.</strong>Ask your opteva contact if something needs changing.</div>;
   const loc = ctx.current!.id;
   const sb = await supabaseServer();
+  const prospects = await sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc).contains("tags", ["outbound"]);
   const [agents, qd, runs, contacts] = await Promise.all([
     sb.from("crm_agents").select("kind, enabled, mode, config").eq("location_id", loc),
     loadQueue(sb, loc),
@@ -45,6 +46,8 @@ export default async function AgentsPage() {
 
       <PackPicker open={on === 0} tz={views.find((v) => v.enabled)?.config.tz ?? "America/New_York"}
         packs={PACK_IDS.map((id) => ({ id, name: PACKS[id].name, who: PACKS[id].who, blurb: PACKS[id].blurb, agents: PACKS[id].parts.map((p) => AGENTS[p.kind].name), later: PACKS[id].later }))} />
+
+      <ProspectImport total={prospects.count ?? 0} />
 
       <div className="card ai">
         <h2><span>Waiting for you</span><span className={`pill ${queue.length ? "today" : "customer"}`}>{queue.length ? `${queue.length} to review` : "All clear"}</span></h2>

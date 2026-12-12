@@ -1,7 +1,7 @@
 import { after, NextResponse, type NextRequest } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { smsKeyword } from "@/lib/optout";
+import { smsKeyword, emailUnsubscribe } from "@/lib/optout";
 import { ghl, V_CONVERSATIONS } from "@/lib/ghl";
 import { mapMessage } from "@/lib/messages";
 import { isMissedCall } from "@/lib/calls";
@@ -143,6 +143,7 @@ async function pullMessages(db: ReturnType<typeof supabaseAdmin>, base: Body, lo
     .sort((x, y) => String(x.created_at).localeCompare(String(y.created_at))).map((r) => smsKeyword(r.body)).filter(Boolean);
   const word = words.at(-1);
   if (word && crmContactId) await db.from("crm_contacts").update({ sms_opt_out: word === "stop" }).eq("id", crmContactId);
+  if (crmContactId && (data ?? []).some((r) => r.kind === "email" && r.direction === "inbound" && emailUnsubscribe(r.body))) await db.from("crm_contacts").update({ email_opt_out: true }).eq("id", crmContactId);
   return data?.length ?? 0;
 }
 
@@ -218,6 +219,8 @@ export async function POST(req: NextRequest) {
     // A texted STOP (or START) changes whether this person can be texted again.
     const word = type === "InboundMessage" && kind === "sms" ? smsKeyword(b.body) : null;
     if (word && cid) await db.from("crm_contacts").update({ sms_opt_out: word === "stop" }).eq("id", cid);
+    // An emailed "unsubscribe" is an opt-out too. Cold email depends on honouring it.
+    if (type === "InboundMessage" && kind === "email" && cid && emailUnsubscribe(b.body)) await db.from("crm_contacts").update({ email_opt_out: true }).eq("id", cid);
     await db.from("crm_activities").upsert({
       ...base, ghl_message_id: b.messageId ?? b.id, contact_id: cid, kind,
       direction: type === "InboundMessage" ? "inbound" : "outbound",

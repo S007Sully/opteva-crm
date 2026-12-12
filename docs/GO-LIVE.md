@@ -8,6 +8,8 @@ Nothing here has been run against live Supabase, Anthropic or GHL. Do this once,
 - [ ] Vercel Cron hits `/api/agents/run` every minute with `Authorization: Bearer <CRON_SECRET>`.
 - [ ] GHL token scopes: contacts, conversations, calendars (read), calendar events (write), Social Planner.
 - [ ] GHL sends these events to `/api/ghl/webhook?secret=...`: ContactCreate/Update, InboundMessage, OutboundMessage, Appointment Create/Update/Delete, inbound call status.
+- [ ] Vercel env `LEADS_IMPORT_SECRET` (any long random string) if Clay or Apollo will post prospects to `/api/leads/import`.
+- [ ] GHL: set up email sending from a **separate domain** (a lookalike such as `getacme.com`, with SPF, DKIM and DMARC) and warm it up for 2 weeks before real volume. Cold email from your main domain risks your normal email.
 - [ ] Render worker running (`npm run worker`, or `Dockerfile.worker`) with the Supabase URL and service key. Only needed for videos.
 
 ## 2. Check each piece (20 min)
@@ -21,6 +23,7 @@ Nothing here has been run against live Supabase, Anthropic or GHL. Do this once,
 | Reviews | Mark a past visit "Showed up" (Today, "Did these happen?"), add your review link | Draft ~3h later, or use Test |
 | Reactivation | Agents, test on an old customer | A personal draft; no offer unless you wrote one |
 | Follow-up | Test on a contact you texted days ago | A nudge that refers to the earlier message |
+| Outbound | Agents, Outbound prospects: import a CSV of 3 rows (use your own emails), fill the mailing address in the Outbound card, switch on, Test | A short email draft ending with your name, address and an unsubscribe line. Reply "unsubscribe" from one test address: it should never be emailed again |
 | Social | Agents, create 2 posts | Drafts in Today; approve one to a connected account |
 | Videos | Studio, Videos, make one | Preview after the worker renders it |
 

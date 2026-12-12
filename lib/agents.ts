@@ -27,7 +27,7 @@ export async function applyPack(_: AgentState, form: FormData): Promise<AgentSta
   if (!(end > start)) return { error: "Sending hours must end after they start." };
   const review = String(form.get("review_link") ?? "").trim();
   if (review && !/^https?:\/\/\S+$/i.test(review)) return { error: "The review link must start with http:// or https://." };
-  const plan = planPack(pack, { about: String(form.get("about") ?? ""), review_link: review, booking_link: link, tz, window_start: start, window_end: end });
+  const plan = planPack(pack, { about: String(form.get("about") ?? ""), review_link: review, sender_address: String(form.get("sender_address") ?? ""), sender_name: String(form.get("sender_name") ?? ""), booking_link: link, tz, window_start: start, window_end: end });
   const sb = await supabaseServer();
   const { data: have } = await sb.from("crm_agents").select("kind, enabled, config").eq("location_id", ctx.current.id);
   const kept: string[] = [], done: string[] = [], waiting: string[] = [];
@@ -56,14 +56,15 @@ export async function saveAgent(_: AgentState, form: FormData): Promise<AgentSta
     weekly: form.get("weekly") === "on", posts_per_week: form.get("posts_per_week") || undefined, videos_per_week: form.get("videos_per_week") || undefined,
     quiet_days: form.get("quiet_days") || undefined, max_touches: form.get("max_touches") || undefined, remind_hours: form.get("remind_hours") || undefined,
     dormant_days: form.get("dormant_days") || undefined, max_per_day: form.get("max_per_day") || undefined, reactivate_lost: form.get("reactivate_lost") === "on",
-    review_link: form.get("review_link") ?? "", review_delay_hours: form.get("review_delay_hours") || undefined,
+    review_link: form.get("review_link") ?? "", sender_name: form.get("sender_name") ?? "", sender_address: form.get("sender_address") ?? "", review_delay_hours: form.get("review_delay_hours") || undefined,
   });
   if (!cfg.success) return { error: "Check the sending hours, the numbers you entered and the length of your instructions." };
   if (!validTz(cfg.data.tz)) return { error: "That time zone is not recognised. Use a name like America/Chicago." };
   if (cfg.data.window_end <= cfg.data.window_start) return { error: "Sending hours must end after they start." };
   if (cfg.data.booking_link && !/^https?:\/\/\S+$/i.test(cfg.data.booking_link)) return { error: "The booking link must start with http:// or https://." };
   if (cfg.data.review_link && !/^https?:\/\/\S+$/i.test(cfg.data.review_link)) return { error: "The review link must start with http:// or https://." };
-  const mode = form.get("mode") === "auto" ? "auto" : "approve";
+  // Cold email never sends itself. A person reads every one.
+  const mode = form.get("mode") === "auto" && kind !== "outbound" ? "auto" : "approve";
   const sb = await supabaseServer();
   const { error } = await sb.from("crm_agents").upsert({
     agency_id: ctx.current.agency_id, location_id: ctx.current.id, kind, enabled: form.get("enabled") === "on", mode, config: cfg.data, updated_at: new Date().toISOString(),

@@ -9,8 +9,8 @@ export const PACK_IDS = ["local_service", "agency"] as const;
 export type PackId = (typeof PACK_IDS)[number];
 export const isPack = (p: unknown): p is PackId => (PACK_IDS as readonly unknown[]).includes(p);
 
-export type PackInputs = { about: string; review_link?: string; booking_link: string; tz: string; window_start: number; window_end: number };
-type Part = { needs?: "review_link"; kind: AgentKind; set: Partial<AgentConfig>; says: (about: string) => string };
+export type PackInputs = { about: string; review_link?: string; sender_address?: string; sender_name?: string; booking_link: string; tz: string; window_start: number; window_end: number };
+type Part = { needs?: "review_link" | "sender_address"; kind: AgentKind; set: Partial<AgentConfig>; says: (about: string) => string };
 export type Pack = { id: PackId; name: string; who: string; blurb: string; parts: Part[]; later: string[] };
 
 const aboutLine = (about: string) => (about.trim() ? `About us: ${about.trim()}\n` : "");
@@ -34,10 +34,11 @@ export const PACKS: Record<PackId, Pack> = {
     id: "agency", name: "Agency or consultant",
     who: "Agencies, consultants, coaches and B2B services: fewer, bigger deals where a good reply and a good follow-up win the work.",
     blurb: "Replies to enquiries fast, keeps discovery calls from slipping, and follows up with substance instead of nudges.",
-    later: ["Outbound and proposal chase (email, with your approval)"],
+    later: ["Proposal chase"],
     parts: [
       { kind: "speed_to_lead", set: {}, says: (a) => `${aboutLine(a)}These are business enquiries. Sound like a sharp, friendly professional. Ask one question about their goal or timeline, then point to a discovery call. No hype.` },
       { kind: "follow_up", set: { quiet_days: 3, max_touches: 4 }, says: (a) => `${aboutLine(a)}These are prospects who went quiet after a call or proposal. Each follow-up should add something: a relevant idea, a question that moves the decision forward, or a clear next step. Never guilt them.` },
+      { kind: "outbound", needs: "sender_address", set: { quiet_days: 3, max_touches: 3, max_per_day: 10 }, says: (a) => `${aboutLine(a)}Pitch plainly and honestly. Lead with the result we help with, not our company. One clear, low-pressure question.` },
       { kind: "appointment", set: { remind_hours: 4 }, says: (a) => `${aboutLine(a)}These are discovery or strategy calls. Reminders are brief and professional, and include how to reach us if they need to move it. For no-shows, assume they were swamped and make rebooking effortless.` },
     ],
   },
@@ -52,9 +53,10 @@ export function planPack(id: PackId, input: PackInputs): PackPlan[] {
   const end = Number.isInteger(input.window_end) && input.window_end > start ? input.window_end : Math.max(start + 1, 20);
   const link = /^https?:\/\/\S+$/i.test(input.booking_link.trim()) ? input.booking_link.trim() : "";
   const review = (input.review_link ?? "").trim();
+  const address = (input.sender_address ?? "").trim().slice(0, 240);
   const reviewLink = /^https?:\/\/\S+$/i.test(review) ? review : "";
   return PACKS[id].parts.map((p) => ({
-    kind: p.kind, ...(p.needs === "review_link" && !reviewLink ? { missing: "a review link" } : {}),
-    config: Config.parse({ ...p.set, instructions: p.says(input.about.trim().slice(0, 600)).slice(0, 2000), booking_link: link, ...(p.kind === "reviews" ? { review_link: reviewLink } : {}), tz, window_start: Math.min(23, Math.max(0, start)), window_end: Math.min(24, Math.max(1, end)) }),
+    kind: p.kind, ...(p.needs === "review_link" && !reviewLink ? { missing: "a review link" } : p.needs === "sender_address" && !address ? { missing: "a business mailing address" } : {}),
+    config: Config.parse({ ...p.set, instructions: p.says(input.about.trim().slice(0, 600)).slice(0, 2000), booking_link: link, ...(p.kind === "reviews" ? { review_link: reviewLink } : {}), ...(p.kind === "outbound" ? { sender_address: address, sender_name: (input.sender_name ?? "").trim().slice(0, 80) } : {}), tz, window_start: Math.min(23, Math.max(0, start)), window_end: Math.min(24, Math.max(1, end)) }),
   }));
 }

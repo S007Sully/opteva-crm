@@ -2,12 +2,13 @@
 import Link from "next/link";
 import { useActionState, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { importProspectsCsv } from "@/lib/prospectActions";
 import { applyPack, createPosts, decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
 
 export type ActionRow = { id: string; tool: string; title: string; detail: string | null; note: string | null; input: Record<string, unknown>; created_at: string; contactId: string | null; contactName: string; agentName: string; ago: string };
 export type AgentView = {
   kind: string; scope: "contact" | "business"; name: string; blurb: string; trigger: string; enabled: boolean; mode: "approve" | "auto";
-  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number; videos_per_week: number; quiet_days: number; max_touches: number; remind_hours: number; dormant_days: number; max_per_day: number; reactivate_lost: boolean; review_link: string; review_delay_hours: number };
+  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number; videos_per_week: number; quiet_days: number; max_touches: number; remind_hours: number; dormant_days: number; max_per_day: number; reactivate_lost: boolean; review_link: string; review_delay_hours: number; sender_name: string; sender_address: string };
 };
 export type RenderRow = { id: string; title: string; progress: number; queuedFor: number; status: string; ago: string };
 export type RunRow = { id: string; agentName: string; contactId: string | null; contactName: string; status: string; text: string | null; ago: string; trigger: string };
@@ -130,6 +131,34 @@ export function Rendering({ rows }: { rows: RenderRow[] }) {
   );
 }
 
+/** Bring prospects in for the Outbound agent: paste or upload a CSV. Apollo and Clay can also post to the import address. */
+export function ProspectImport({ total }: { total: number }) {
+  const router = useRouter();
+  const [csv, setCsv] = useState("");
+  const [source, setSource] = useState("CSV");
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, start] = useTransition();
+  return (
+    <details className="card">
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Outbound prospects <span className="muted small" style={{ fontWeight: 400 }}>· {total} imported</span></summary>
+      <p className="muted" style={{ marginTop: 8 }}>Paste or upload a list from Apollo, Clay or any spreadsheet. The first row is the column names; the columns it understands are email, first name, last name, company, title, website and notes. Up to 500 rows at a time. People already in your CRM are skipped, so a customer is never cold-emailed.</p>
+      <div className="form-grid">
+        <div className="field"><label htmlFor="pi_src">Where it is from</label>
+          <select id="pi_src" className="select" value={source} onChange={(e) => setSource(e.target.value)}><option>CSV</option><option>Apollo</option><option>Clay</option></select></div>
+        <div className="field"><label htmlFor="pi_file">Upload a CSV file</label>
+          <input id="pi_file" type="file" accept=".csv,text/csv" className="input" onChange={async (e) => { const f = e.target.files?.[0]; if (f) setCsv(await f.text()); }} /></div>
+        <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pi_csv">Or paste it</label>
+          <textarea id="pi_csv" className="textarea" value={csv} onChange={(e) => setCsv(e.target.value)} placeholder={"email,first_name,last_name,company,title\njane@acme.com,Jane,Doe,Acme,Owner"} style={{ minHeight: 110 }} /></div>
+        <div className="row" style={{ gridColumn: "1 / -1" }}>
+          <button className="btn btn-primary btn-sm" disabled={busy || !csv.trim()} onClick={() => start(async () => { const r = await importProspectsCsv(csv, source).catch(() => ({ ok: false, message: "That did not finish. Try a smaller file." })); setMsg({ ok: r.ok, text: r.message }); if (r.ok) setCsv(""); router.refresh(); })}>{busy ? "Importing…" : "Import prospects"}</button>
+          {msg && <span role={msg.ok ? "status" : "alert"} className={`small ${msg.ok ? "muted" : "err-text"}`}>{msg.text}</span>}
+        </div>
+      </div>
+      <p className="muted small" style={{ marginBottom: 0 }}>From Clay or Apollo automatically: POST rows as JSON to <code>/api/leads/import?secret=…&amp;location=&lt;your GHL location id&gt;&amp;source=clay</code> (secret is <code>LEADS_IMPORT_SECRET</code> in Vercel).</p>
+    </details>
+  );
+}
+
 export type PackView = { id: string; name: string; who: string; blurb: string; agents: string[]; later: string[] };
 /** One-click setup: pick a business type, add a few details, and the right agents are switched on asking first. */
 export function PackPicker({ packs, tz, open }: { packs: PackView[]; tz: string; open: boolean }) {
@@ -152,6 +181,8 @@ export function PackPicker({ packs, tz, open }: { packs: PackView[]; tz: string;
           <input id="pack_book" name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" maxLength={300} /></div>
         <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_review">Review link</label>
           <input id="pack_review" name="review_link" className="input" inputMode="url" placeholder="https://g.page/r/… (needed to switch on Reviews)" maxLength={300} /></div>
+        <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_addr">Business mailing address</label>
+          <input id="pack_addr" name="sender_address" className="input" placeholder="Needed to switch on Outbound (cold email must carry one)" maxLength={240} /></div>
         <div className="field"><label htmlFor="pack_from">Send between</label>
           <div className="row"><select id="pack_from" name="window_start" className="select" defaultValue={8} style={{ width: "auto" }}>{hours.slice(0, 24).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select>
             <span className="muted">and</span>
@@ -197,9 +228,10 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
         <div className="field"><label htmlFor={`${v.kind}_on`}>Status</label>
           <label className="row" style={{ fontWeight: 400, color: "var(--ink)" }}><input id={`${v.kind}_on`} type="checkbox" name="enabled" defaultChecked={v.enabled} /> Switched on</label></div>
         <div className="field"><label htmlFor={`${v.kind}_mode`}>Autonomy</label>
-          <select id={`${v.kind}_mode`} name="mode" className="select" value={mode} onChange={(e) => setMode(e.target.value as "approve" | "auto")}>
-            <option value="approve">Ask me first (recommended)</option><option value="auto">Send by itself</option></select></div>
-        {mode === "auto" && <div className="notice" style={{ gridColumn: "1 / -1" }}>{biz ? "It will schedule posts to your live accounts without anyone looking, in your business name. Anything with a [placeholder] still waits for you." : (v.kind === "reviews" ? "It will text and email customers asking for reviews without anyone looking, in your business name, up to your daily limit. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "reactivation" ? "It will text and email past customers without anyone looking, in your business name, up to your daily limit. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "appointment" ? "It will text and email people about their appointments without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "follow_up" ? "It will text and email people who went quiet without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : "It will text and email new leads without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone the team already contacted still waits for you.")}</div>}
+          <select id={`${v.kind}_mode`} name="mode" className="select" value={v.kind === "outbound" ? "approve" : mode} disabled={v.kind === "outbound"} onChange={(e) => setMode(e.target.value as "approve" | "auto")}>
+            <option value="approve">Ask me first{v.kind === "outbound" ? " (always)" : " (recommended)"}</option>{v.kind !== "outbound" && <option value="auto">Send by itself</option>}</select></div>
+        {v.kind === "outbound" && <div className="notice" style={{ gridColumn: "1 / -1" }}>Cold email always asks you first. Every email carries your name, your mailing address and an unsubscribe line, and anyone who replies or unsubscribes is never emailed again. Send it from a separate domain in GHL so your main domain is protected.</div>}
+        {mode === "auto" && v.kind !== "outbound" && <div className="notice" style={{ gridColumn: "1 / -1" }}>{biz ? "It will schedule posts to your live accounts without anyone looking, in your business name. Anything with a [placeholder] still waits for you." : (v.kind === "reviews" ? "It will text and email customers asking for reviews without anyone looking, in your business name, up to your daily limit. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "reactivation" ? "It will text and email past customers without anyone looking, in your business name, up to your daily limit. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "appointment" ? "It will text and email people about their appointments without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "follow_up" ? "It will text and email people who went quiet without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : "It will text and email new leads without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone the team already contacted still waits for you.")}</div>}
         {!biz && v.kind !== "reviews" && <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_book`}>Booking link</label>
           <input id={`${v.kind}_book`} name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" defaultValue={v.config.booking_link} maxLength={300} /></div>}
         {v.kind === "follow_up" && <>
@@ -207,6 +239,18 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
             <input id={`${v.kind}_qd`} name="quiet_days" type="number" min={1} max={14} className="input" defaultValue={v.config.quiet_days} /></div>
           <div className="field"><label htmlFor={`${v.kind}_mt`}>Follow up at most</label>
             <input id={`${v.kind}_mt`} name="max_touches" type="number" min={1} max={5} className="input" defaultValue={v.config.max_touches} /></div>
+        </>}
+        {v.kind === "outbound" && <>
+          <div className="field"><label htmlFor={`${v.kind}_sn`}>Emails are signed by</label>
+            <input id={`${v.kind}_sn`} name="sender_name" className="input" placeholder="Jane Doe" defaultValue={v.config.sender_name} maxLength={80} /></div>
+          <div className="field"><label htmlFor={`${v.kind}_sa`}>Business mailing address (required)</label>
+            <input id={`${v.kind}_sa`} name="sender_address" className="input" placeholder="123 Main St, Austin TX 78701" defaultValue={v.config.sender_address} maxLength={240} /></div>
+          <div className="field"><label htmlFor={`${v.kind}_qd2`}>Days between emails</label>
+            <input id={`${v.kind}_qd2`} name="quiet_days" type="number" min={1} max={14} className="input" defaultValue={v.config.quiet_days} /></div>
+          <div className="field"><label htmlFor={`${v.kind}_mt2`}>Emails in the sequence (1 to 5)</label>
+            <input id={`${v.kind}_mt2`} name="max_touches" type="number" min={1} max={5} className="input" defaultValue={v.config.max_touches} /></div>
+          <div className="field"><label htmlFor={`${v.kind}_mpd2`}>Write at most this many a day</label>
+            <input id={`${v.kind}_mpd2`} name="max_per_day" type="number" min={1} max={50} className="input" defaultValue={v.config.max_per_day} /></div>
         </>}
         {v.kind === "reviews" && <>
           <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_rl`}>Your review link</label>

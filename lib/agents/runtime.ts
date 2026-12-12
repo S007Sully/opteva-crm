@@ -11,7 +11,7 @@ import { supabaseAdmin } from "../supabase/server";
 import { brandFromProfile } from "../../motion/brand";
 import { enqueueRender } from "../render/jobs";
 import { planVideoSpec } from "./videoPlanner";
-import { ActionInput, AGENTS, apptStage, lastTouch, reviewDue, REVIEW_COOLDOWN_DAYS, REVIEW_WINDOW_H, LOOKBACK_DAYS, NOSHOW_WINDOW_H, CANCEL_WINDOW_H, openTimesOn, whenIn, type ApptFacts, type ApptStage, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
+import { ActionInput, AGENTS, outboundFooter, apptStage, lastTouch, reviewDue, REVIEW_COOLDOWN_DAYS, REVIEW_WINDOW_H, LOOKBACK_DAYS, NOSHOW_WINDOW_H, CANCEL_WINDOW_H, openTimesOn, whenIn, type ApptFacts, type ApptStage, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
 
 /**
  * The agent runtime: queue a run, let the model decide, then either wait for a person or act.
@@ -38,7 +38,7 @@ const cfgOf = (raw: unknown): AgentConfig => Config.safeParse(raw ?? {}).data ??
 export async function loadFacts(db: Db, contactId: string): Promise<(Facts & { id: string; location_id: string; agency_id: string; first_name: string | null; last_name: string | null; ghl_contact_id: string | null }) | null> {
   const touch = (dir: "inbound" | "outbound") => db.from("crm_activities").select("created_at, kind", { count: "exact" }).eq("contact_id", contactId).eq("direction", dir).in("kind", ["sms", "email", "call"]).order("created_at", { ascending: false }).limit(1);
   const [{ data: c }, out, inn] = await Promise.all([
-    db.from("crm_contacts").select("id, agency_id, location_id, first_name, last_name, email, phone, status, source, created_at, sms_opt_out, email_opt_out, ghl_contact_id, last_activity_at").eq("id", contactId).maybeSingle(),
+    db.from("crm_contacts").select("id, agency_id, location_id, first_name, last_name, email, phone, status, source, created_at, sms_opt_out, email_opt_out, ghl_contact_id, last_activity_at, tags").eq("id", contactId).maybeSingle(),
     touch("outbound"), touch("inbound"),
   ]);
   if (!c) return null;
@@ -305,6 +305,38 @@ export async function startReviews(db: Db, now = new Date()): Promise<string[]> 
   return ids;
 }
 
+/**
+ * Queue outbound emails for every switched-on outbound agent: weekdays, inside sending hours, a few at a time.
+ * Prospects are contacts tagged "outbound" that are still open leads with an email. Which email in the sequence is next
+ * comes from how many we have already sent them, so a dismissed draft is not asked for again.
+ */
+export async function startOutbound(db: Db, now = new Date()): Promise<string[]> {
+  const { data: agents } = await db.from("crm_agents").select("id, agency_id, location_id, kind, config").eq("enabled", true).eq("kind", "outbound");
+  const ids: string[] = [];
+  for (const a of agents ?? []) {
+    const cfg = Config.safeParse(a.config ?? {}).data ?? defaultConfig();
+    const wd = localParts(now, cfg.tz).weekday;
+    if (!cfg.sender_address || wd === "Sat" || wd === "Sun" || !inSendWindow(cfg, now)) continue;
+    const today = await db.from("crm_agent_runs").select("id", { count: "exact", head: true }).eq("agent_id", a.id).eq("trigger", "schedule").gte("created_at", new Date(now.getTime() - 86400e3).toISOString());
+    const room = Math.min(cfg.max_per_day - (today.count ?? 0), BACKLOG_MAX - (await backlog(db, a.id)), 5);
+    if (room <= 0) continue;
+    const { data: found } = await db.from("crm_contacts").select("id").eq("location_id", a.location_id).eq("status", "lead").eq("email_opt_out", false).not("email", "is", null).contains("tags", ["outbound"]).order("created_at").limit(80);
+    let queued = 0, looked = 0;
+    for (const c of found ?? []) {
+      if (queued >= room || looked++ >= 40) break;
+      const facts = await loadFacts(db, c.id as string);
+      if (!facts || facts.location_id !== a.location_id || AGENTS.outbound.eligible(facts, false, now, cfg)) continue;
+      const { count } = await db.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("contact_id", c.id).in("status", ["pending", "executing"]);
+      if (count) continue;
+      const { data } = await db.from("crm_agent_runs").upsert(
+        { agency_id: a.agency_id, location_id: a.location_id, agent_id: a.id, contact_id: c.id, trigger: "schedule", dedupe_key: `outbound:${c.id}:${facts.outbound}`, input: { step: facts.outbound + 1 } },
+        { onConflict: "agent_id,dedupe_key", ignoreDuplicates: true }).select("id");
+      for (const r of data ?? []) { ids.push(r.id); queued++; }
+    }
+  }
+  return ids;
+}
+
 /** Cron safety net: finish runs the webhook queued but did not complete, start weekly plans, and close out runs that died mid-flight. */
 export async function sweepAgentRuns(budgetMs = 30_000) {
   const db = supabaseAdmin();
@@ -312,7 +344,7 @@ export async function sweepAgentRuns(budgetMs = 30_000) {
   // A run still "running" after five minutes died. Whatever it already did is in crm_agent_actions; it is not retried.
   const dead = await db.from("crm_agent_runs").update({ status: "failed", error: "Interrupted. Check what it already did before trying again.", finished_at: new Date().toISOString() })
     .eq("status", "running").lt("started_at", new Date(Date.now() - 8 * 60_000).toISOString()).select("id");
-  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[])), ...(await startAppointments(db).catch(() => [] as string[])), ...(await startReactivations(db).catch(() => [] as string[])), ...(await startReviews(db).catch(() => [] as string[]))];
+  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[])), ...(await startAppointments(db).catch(() => [] as string[])), ...(await startReactivations(db).catch(() => [] as string[])), ...(await startReviews(db).catch(() => [] as string[])), ...(await startOutbound(db).catch(() => [] as string[]))];
   // Queued for 20 seconds or more means the webhook's own pass did not pick it up. Weekly plans start right away.
   const { data: due } = await db.from("crm_agent_runs").select("id").eq("status", "queued").lt("created_at", new Date(Date.now() - 20_000).toISOString()).order("created_at").limit(10);
   const todo = [...new Set([...planned, ...(due ?? []).map((r) => r.id)])];
@@ -390,6 +422,8 @@ export async function processRun(runId: string): Promise<void> {
         ? `Now: ${new Date().toISOString()}. Business time zone: ${cfg.tz}. This message is a ${pick.stage === "remind" ? "REMINDER" : pick.stage === "noshow" ? "NO-SHOW RECOVERY" : "CANCELLATION RECOVERY"}.\n<appointment>\nTitle: ${clip(pick.appt.title, 200)}\nCalendar: ${pick.appt.calendar_name ?? "unknown"}\nWhen: ${whenIn(pick.appt.start_at, cfg.tz)} (${cfg.tz})\nStatus: ${pick.appt.status}\n</appointment>${manual ? "\n(A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
         : def.kind === "follow_up"
         ? `Now: ${new Date().toISOString()}. ${manual && !facts.lastOutboundAt ? "A team member is testing you on this record; there has been no outreach yet, so write the first nudge as if there had." : `This is follow-up attempt ${Math.max(1, facts.unanswered ?? 1)} of ${cfg.max_touches}. Our last ${facts.lastOutboundKind ?? "message"} to them was ${day(facts.lastOutboundAt)}${facts.lastInboundAt ? `; they last wrote ${day(facts.lastInboundAt)}` : "; they have not written back"}.`}${manual ? " (A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
+        : def.kind === "outbound"
+        ? `Now: ${new Date().toISOString()}. This is email ${Math.min(cfg.max_touches, facts.outbound + 1)} of up to ${cfg.max_touches} in the sequence${facts.outbound ? `. We emailed them last on ${day(facts.lastOutboundAt)} and they have not replied` : ". We have not emailed them before"}.${manual ? " (A team member is testing you on this record; behave exactly as you would for a real prospect.)" : ""}`
         : def.kind === "reviews"
         ? `Now: ${new Date().toISOString()}. ${visit ? `They visited for: ${clip(visit.title, 160)}${visit.calendar_name ? ` (${visit.calendar_name})` : ""}, on ${whenIn(visit.start_at, cfg.tz)} (${cfg.tz}).` : "A team member is testing you on this record; write the request as if they had just had a visit."}${manual ? " (A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
         : def.kind === "reactivation"
@@ -434,6 +468,8 @@ export async function processRun(runId: string): Promise<void> {
           // One message only, and only on a channel this contact can actually receive.
           // The review link is the whole point: make sure it is in the message, whatever the model wrote.
           if (def.kind === "reviews" && cfg.review_link && !m.body.includes(cfg.review_link)) { m.body = `${m.body.trim()}\n${cfg.review_link}`; p.data = m as never; }
+          // Cold outreach is email only, and every email carries the sender, a mailing address and the way out. Added here so it can not be left out.
+          if (def.kind === "outbound") { if (m.channel !== "email") continue; m.body = `${m.body.trim()}${outboundFooter(biz, cfg)}`; p.data = m as never; }
           if (sends++ > 0 || (m.channel === "sms" ? !canText(facts) : !canEmail(facts)) || (m.channel === "email" && !m.subject?.trim())) continue;
         }
         wanted.push({ tool, input: p.data as Row });
@@ -446,7 +482,7 @@ export async function processRun(runId: string): Promise<void> {
       extra = r.notes.join(" ");
     }
     if (!wanted.length) return void await finish(db, runId, "done", nothing ? `No action: ${nothing}` : "The agent chose not to act.");
-    await commit({ db, run, agent, cfg, base, wanted, auto: agent.mode === "auto" && !manual, name, extra, outboundBefore, inboundBefore });
+    await commit({ db, run, agent, cfg, base, wanted, auto: agent.mode === "auto" && !manual && kind !== "outbound", name, extra, outboundBefore, inboundBefore });
   } catch (e) {
     await finish(db, runId, "failed", e instanceof Failure ? e.message : explain(e));
   }
