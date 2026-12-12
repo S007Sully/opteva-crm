@@ -1,9 +1,10 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { after, NextResponse, type NextRequest } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { smsKeyword } from "@/lib/optout";
 import { ghl, V_CONVERSATIONS } from "@/lib/ghl";
 import { mapMessage } from "@/lib/messages";
+import { enqueueAgents, processRuns } from "@/lib/agents/runtime";
 
 export const maxDuration = 30;
 
@@ -231,6 +232,17 @@ export async function POST(req: NextRequest) {
     try { messages = await pullMessages(db, base, loc.id, wc.contactId, cid); }
     catch (e) { console.warn("[ghl-webhook] message pull failed", e instanceof Error ? e.message : "unknown"); }
   }
-  console.log("[ghl-webhook] done", { type, dealsSynced: deals, messagesAdded: messages });
+  // Agents. Queue a run for any switched-on agent that wants this contact, answer GHL straight away, and let the
+  // run finish after the response. The cron sweep picks up anything this pass does not finish. Never blocks the sync.
+  let agentRuns = 0;
+  try {
+    const ghlId: string | undefined = wc?.contactId ?? (type.startsWith("Contact") ? b.id : b.contactId);
+    if (ghlId && type !== "ContactDelete" && (type.startsWith("Contact") || type === "InboundMessage" || b.workflow)) {
+      const runs = await enqueueAgents(db, base as { agency_id: string; location_id: string }, await contactId(ghlId));
+      agentRuns = runs.length;
+      if (runs.length) after(() => processRuns(runs));
+    }
+  } catch (e) { console.warn("[ghl-webhook] agent queue failed", e instanceof Error ? e.message : "unknown"); }
+  console.log("[ghl-webhook] done", { type, dealsSynced: deals, messagesAdded: messages, agentRuns });
   return NextResponse.json({ ok: true });
 }

@@ -14,12 +14,13 @@ export default async function Dashboard() {
   const weekAgo = new Date(Date.now() - 7 * 86400e3).toISOString();
   const endOfToday = new Date(); endOfToday.setHours(23, 59, 59, 999);
 
-  const [deals, stages, newLeads, tasks, activity] = await Promise.all([
+  const [deals, stages, newLeads, tasks, activity, waiting] = await Promise.all([
     sb.from("crm_deals").select("value, status, stage_id").eq("location_id", loc),
     sb.from("crm_stages").select("id, name, position, color, ghl_pipeline_id, pipeline_name").eq("location_id", loc).order("pipeline_position").order("position"),
     sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc).gte("created_at", weekAgo),
     sb.from("crm_tasks").select("id, title, due_at, done, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).eq("done", false).lte("due_at", endOfToday.toISOString()).order("due_at").limit(6),
     sb.from("crm_activities").select("id, kind, body, created_at, direction, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).order("created_at", { ascending: false }).limit(8),
+    ctx.canWrite ? sb.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("location_id", loc).eq("status", "pending") : Promise.resolve({ count: 0 }),
   ]);
 
   const all = deals.data ?? [];
@@ -45,6 +46,8 @@ export default async function Dashboard() {
         </div>
         {ctx.canWrite && <div className="row"><Link href="/contacts?new=1" className="btn btn-ghost">Add contact</Link><Link href="/pipeline?new=1" className="btn btn-primary">New deal</Link></div>}
       </div>
+
+      {!!waiting.count && <Link href="/agents" className="card ai" style={{ display: "block" }}><strong>{waiting.count} agent {waiting.count === 1 ? "action is" : "actions are"} waiting for your approval.</strong> <span className="muted">Review and send</span></Link>}
 
       {focus && <TodaysFocus f={focus} />}
 

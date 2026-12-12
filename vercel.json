@@ -1,6 +1,7 @@
 {
   "crons": [
     { "path": "/api/campaigns/run", "schedule": "* * * * *" },
-    { "path": "/api/ghl/sync", "schedule": "*/10 * * * *" }
+    { "path": "/api/ghl/sync", "schedule": "*/10 * * * *" },
+    { "path": "/api/agents/run", "schedule": "* * * * *" }
   ]
 }

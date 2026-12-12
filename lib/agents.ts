@@ -1,0 +1,92 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { getContext } from "./context";
+import { supabaseAdmin, supabaseServer } from "./supabase/server";
+import { ActionInput, Config, isKind, validTz } from "./agents/defs";
+import { enqueueManual, executeAction, processRun } from "./agents/runtime";
+
+export type AgentState = null | { error?: string; ok?: string };
+const id = z.string().uuid();
+
+/** Save one agent's switch, autonomy and settings. Creates its row the first time. */
+export async function saveAgent(_: AgentState, form: FormData): Promise<AgentState> {
+  const ctx = await getContext();
+  if (!ctx.current || !ctx.canWrite) return { error: "Your access is read-only." };
+  const kind = String(form.get("kind") ?? "");
+  if (!isKind(kind)) return { error: "Unknown agent." };
+  const cfg = Config.safeParse({
+    instructions: form.get("instructions") ?? "", booking_link: form.get("booking_link") ?? "", tz: form.get("tz") || undefined,
+    window_start: form.get("window_start") || undefined, window_end: form.get("window_end") || undefined,
+  });
+  if (!cfg.success) return { error: "Check the sending hours and the length of your instructions." };
+  if (!validTz(cfg.data.tz)) return { error: "That time zone is not recognised. Use a name like America/Chicago." };
+  if (cfg.data.window_end <= cfg.data.window_start) return { error: "Sending hours must end after they start." };
+  if (cfg.data.booking_link && !/^https?:\/\/\S+$/i.test(cfg.data.booking_link)) return { error: "The booking link must start with http:// or https://." };
+  const mode = form.get("mode") === "auto" ? "auto" : "approve";
+  const sb = await supabaseServer();
+  const { error } = await sb.from("crm_agents").upsert({
+    agency_id: ctx.current.agency_id, location_id: ctx.current.id, kind, enabled: form.get("enabled") === "on", mode, config: cfg.data, updated_at: new Date().toISOString(),
+  }, { onConflict: "location_id,kind" });
+  if (error) return { error: "Could not save that." };
+  revalidatePath("/agents");
+  return { ok: "Saved." };
+}
+
+/**
+ * A person approves or dismisses something an agent wants to do. The row is claimed first (pending to executing),
+ * so a double click or two people clicking cannot send it twice. They may edit the message before approving.
+ */
+export async function decideAction(actionId: string, decision: "approve" | "dismiss", edit?: { subject?: string | null; body?: string }): Promise<{ ok: boolean; message: string }> {
+  const ctx = await getContext();
+  if (!ctx.current || !ctx.canWrite || !id.safeParse(actionId).success) return { ok: false, message: "Your access is read-only." };
+  const sb = await supabaseServer();
+  // Read with the person's own permissions: they can only see actions in businesses they can open.
+  const { data: seen } = await sb.from("crm_agent_actions").select("id, input, tool").eq("id", actionId).eq("location_id", ctx.current.id).maybeSingle();
+  if (!seen) return { ok: false, message: "That action is not in this business." };
+  const db = supabaseAdmin();
+  const now = new Date().toISOString();
+
+  if (decision === "dismiss") {
+    const { data } = await db.from("crm_agent_actions").update({ status: "dismissed", decided_by: ctx.userId, decided_at: now }).eq("id", actionId).eq("status", "pending").select("id");
+    revalidatePath("/agents");
+    return data?.length ? { ok: true, message: "Dismissed." } : { ok: false, message: "Someone already handled that one." };
+  }
+
+  let input = seen.input as Record<string, unknown>;
+  if (edit && seen.tool === "send_message") {
+    const p = ActionInput.send_message.safeParse({ ...input, body: edit.body ?? input.body, subject: edit.subject !== undefined ? edit.subject : input.subject });
+    if (!p.success) return { ok: false, message: "That message is empty or too long." };
+    if (p.data.channel === "email" && !p.data.subject?.trim()) return { ok: false, message: "An email needs a subject." };
+    input = p.data;
+  }
+  const { data: claimed } = await db.from("crm_agent_actions").update({ status: "executing", input, decided_by: ctx.userId, decided_at: now }).eq("id", actionId).eq("status", "pending").select("*").maybeSingle();
+  if (!claimed) return { ok: false, message: "Someone already handled that one." };
+  const r = await executeAction(db, claimed, ctx.userId);
+  await db.from("crm_agent_actions").update({ status: r.ok ? "done" : "failed", result: r.message }).eq("id", actionId);
+  revalidatePath("/agents"); revalidatePath("/inbox"); revalidatePath("/tasks");
+  return r.ok ? { ok: true, message: claimed.tool === "send_message" ? "Sent." : "Done." } : { ok: false, message: r.message };
+}
+
+/** Run an agent on a chosen contact right now. Never sends on its own: the result lands in the approval queue. */
+export async function testAgent(kind: string, contactId: string): Promise<{ ok: boolean; message: string }> {
+  const ctx = await getContext();
+  if (!ctx.current || !ctx.canWrite) return { ok: false, message: "Your access is read-only." };
+  if (!isKind(kind) || !id.safeParse(contactId).success) return { ok: false, message: "Pick a contact first." };
+  const sb = await supabaseServer();
+  const { data: c } = await sb.from("crm_contacts").select("id").eq("id", contactId).eq("location_id", ctx.current.id).maybeSingle();
+  if (!c) return { ok: false, message: "That contact is not in this business." };
+  // Make sure the agent has a row, switched off, so a test never turns anything on.
+  await sb.from("crm_agents").upsert({ agency_id: ctx.current.agency_id, location_id: ctx.current.id, kind, config: Config.parse({}) }, { onConflict: "location_id,kind", ignoreDuplicates: true });
+  const { data: agent } = await sb.from("crm_agents").select("id, agency_id, location_id").eq("location_id", ctx.current.id).eq("kind", kind).maybeSingle();
+  if (!agent) return { ok: false, message: "Could not set up the agent." };
+  const db = supabaseAdmin();
+  const runId = await enqueueManual(db, agent, contactId);
+  if (!runId) return { ok: false, message: "Could not start the test." };
+  await processRun(runId);
+  const { data: run } = await db.from("crm_agent_runs").select("status, summary, error").eq("id", runId).maybeSingle();
+  revalidatePath("/agents");
+  if (!run || run.status === "failed") return { ok: false, message: run?.error ?? "The test did not finish." };
+  return { ok: true, message: run.summary ?? "Done." };
+}
+

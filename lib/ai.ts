@@ -4,6 +4,8 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { addNote, createDeal, createTask, insertContact, moveDeal, sendMessage, setContactStatus, toggleTask } from "./actions";
 import { fullName, getContext } from "./context";
+import { buildDossier } from "./dossier";
+import { BETAS, MODEL } from "./model";
 import { supabaseServer } from "./supabase/server";
 
 /**
@@ -15,8 +17,6 @@ import { supabaseServer } from "./supabase/server";
  *              proposed actions that only run once a person confirms them
  * All data is read with the signed-in user's own permissions.
  */
-const MODEL = "claude-opus-5-5";
-const BETAS = ["server-side-fallback-2026-07-01"];
 const VOICE = "Write in plain, direct language. No em dashes. No markdown, headings or bullet symbols: use short paragraphs and plain line breaks. Use only the facts in the data you are given; if something is not there, say so instead of guessing.";
 
 export type AiError = { error: string };
@@ -49,31 +49,7 @@ const day = (iso?: string | null) => (iso ? iso.slice(0, 10) : "unknown");
 const clip = (s: string | null | undefined, n: number) => { const t = (s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "…" : t; };
 
 async function contactDossier(contactId: string) {
-  const sb = await supabaseServer();
-  const [{ data: c }, acts, deals, tasks] = await Promise.all([
-    sb.from("crm_contacts").select("*").eq("id", contactId).maybeSingle(),
-    sb.from("crm_activities").select("kind, direction, body, created_at").eq("contact_id", contactId).order("created_at", { ascending: false }).limit(60),
-    sb.from("crm_deals").select("title, value, status, created_at, crm_stages(name, pipeline_name)").eq("contact_id", contactId),
-    sb.from("crm_tasks").select("title, due_at, done").eq("contact_id", contactId).order("due_at"),
-  ]);
-  if (!c) return null;
-  const defs = await sb.from("crm_field_defs").select("key, label").eq("location_id", c.location_id).order("position");
-  const lines = [
-    `CONTACT: ${fullName(c)}`,
-    `Status: ${c.status}. Source: ${c.source ?? "unknown"}. Company: ${c.company ?? "none"}. Tags: ${(c.tags ?? []).join(", ") || "none"}.`,
-    `Has email: ${c.email ? "yes" : "no"}. Has phone: ${c.phone ? "yes" : "no"}. Added: ${day(c.created_at)}. Last activity: ${day(c.last_activity_at)}.`,
-    ...((defs.data ?? []).filter((d) => (c.custom ?? {})[d.key] != null).map((d) => `${d.label}: ${(c.custom as Record<string, unknown>)[d.key]}`)),
-    "", "DEALS:",
-    ...((deals.data ?? []).map((d) => `- ${d.title}, $${Number(d.value)}, ${d.status}, stage ${(() => { const st = d.crm_stages as unknown as { name: string; pipeline_name: string | null } | null; return st ? (st.pipeline_name ? `${st.pipeline_name} · ${st.name}` : st.name) : "none"; })()}, created ${day(d.created_at)}`)),
-    ...(deals.data?.length ? [] : ["(none)"]),
-    "", "TASKS:",
-    ...((tasks.data ?? []).map((t) => `- ${t.title}, due ${day(t.due_at)}, ${t.done ? "done" : "open"}`)),
-    ...(tasks.data?.length ? [] : ["(none)"]),
-    "", "HISTORY (oldest first):",
-    ...((acts.data ?? []).reverse().map((a) => `[${day(a.created_at)}] ${a.kind}${a.direction ? " " + a.direction : ""}: ${clip(a.body, 600)}`)),
-    ...(acts.data?.length ? [] : ["(no messages, calls or notes yet)"]),
-  ];
-  return { contact: c, text: lines.join("\n") };
+  return buildDossier(await supabaseServer(), contactId);
 }
 
 const Brief = z.object({
