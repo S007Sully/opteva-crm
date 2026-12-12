@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useActionState, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { importProspectsCsv } from "@/lib/prospectActions";
-import { applyPack, createPosts, decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
+import { applyPack, fillFromSpeech, createPosts, decideAction, saveAgent, testAgent, type AgentState } from "@/lib/agents";
 
 export type ActionRow = { id: string; tool: string; title: string; detail: string | null; note: string | null; input: Record<string, unknown>; created_at: string; contactId: string | null; contactName: string; agentName: string; ago: string };
 export type AgentView = {
@@ -160,35 +160,98 @@ export function ProspectImport({ total }: { total: number }) {
 }
 
 export type PackView = { id: string; name: string; who: string; blurb: string; agents: string[]; later: string[] };
-/** One-click setup: pick a business type, add a few details, and the right agents are switched on asking first. */
+/** Hold-to-talk recorder. Sends the audio to be transcribed and hands the words back. Stops itself after 90 seconds. */
+function VoiceButton({ onText, disabled }: { onText: (text: string) => void; disabled?: boolean }) {
+  const [state, setState] = useState<"idle" | "recording" | "working">("idle");
+  const [err, setErr] = useState("");
+  const rec = useRef<MediaRecorder | null>(null);
+  const chunks = useRef<Blob[]>([]);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const supported = typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+  useEffect(() => () => { clearTimeout(timer.current); rec.current?.stream.getTracks().forEach((t) => t.stop()); }, []);
+  async function begin() {
+    setErr("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const type = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find((t) => MediaRecorder.isTypeSupported(t));
+      const r = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+      chunks.current = [];
+      r.ondataavailable = (e) => { if (e.data.size) chunks.current.push(e.data); };
+      r.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks.current, { type: r.mimeType || type || "audio/webm" });
+        setState("working");
+        try {
+          const fd = new FormData(); fd.append("audio", blob, "voice");
+          const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
+          const j = await res.json().catch(() => null) as { ok?: boolean; text?: string; error?: string } | null;
+          if (j?.ok && j.text) onText(j.text); else setErr(j?.error ?? "That did not work. Try again.");
+        } catch { setErr("Could not reach the server. Check your connection."); }
+        setState("idle");
+      };
+      rec.current = r; r.start(); setState("recording");
+      timer.current = setTimeout(() => { if (r.state === "recording") r.stop(); }, 90_000);
+    } catch { setErr("The microphone is blocked. Allow it in your browser, or type instead."); setState("idle"); }
+  }
+  const stop = () => { clearTimeout(timer.current); if (rec.current?.state === "recording") rec.current.stop(); };
+  if (!supported) return null;
+  return (
+    <div className="row" style={{ flexWrap: "wrap" }}>
+      <button type="button" className={`btn btn-sm ${state === "recording" ? "btn-primary" : "btn-ghost"}`} disabled={disabled || state === "working"} onClick={() => (state === "recording" ? stop() : void begin())} aria-pressed={state === "recording"}>
+        {state === "recording" ? "● Stop and fill in" : state === "working" ? "Listening…" : "🎙 Set up by voice"}
+      </button>
+      {err && <span role="alert" className="small err-text">{err}</span>}
+    </div>
+  );
+}
+
+/** One-click setup: pick a business type, add a few details, and the right agents are switched on asking first. Voice can fill the details in. */
 export function PackPicker({ packs, tz, open }: { packs: PackView[]; tz: string; open: boolean }) {
   const [state, act, pending] = useActionState<AgentState, FormData>(applyPack, null);
-  const [pack, setPack] = useState(packs[0]?.id ?? "");
-  const sel = packs.find((p) => p.id === pack);
+  const [f, setF] = useState({ pack: packs[0]?.id ?? "", about: "", booking_link: "", review_link: "", sender_name: "", sender_address: "", tz, window_start: 8, window_end: 20 });
+  const [heard, setHeard] = useState<{ ok: boolean; text: string } | null>(null);
+  const [filling, startFill] = useTransition();
+  const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
+  const sel = packs.find((p) => p.id === f.pack);
+  const fromVoice = (said: string) => startFill(async () => {
+    const r = await fillFromSpeech(said).catch(() => ({ ok: false, message: "That did not finish. Try again.", fields: undefined }));
+    if (!r.ok || !r.fields) { setHeard({ ok: false, text: r.message ?? "Nothing to fill in." }); return; }
+    const g = r.fields;
+    setF((x) => ({ ...x, ...(g.pack && packs.some((p) => p.id === g.pack) ? { pack: g.pack } : {}), ...(g.about ? { about: g.about } : {}), ...(g.booking_link ? { booking_link: g.booking_link } : {}), ...(g.review_link ? { review_link: g.review_link } : {}), ...(g.sender_name ? { sender_name: g.sender_name } : {}), ...(g.sender_address ? { sender_address: g.sender_address } : {}), ...(g.tz ? { tz: g.tz } : {}), ...(g.window_start != null && g.window_end != null ? { window_start: g.window_start, window_end: g.window_end } : {}) }));
+    setHeard({ ok: true, text: `Filled in ${Object.keys(g).length} thing${Object.keys(g).length === 1 ? "" : "s"} from what you said. Check them, then set up.` });
+  });
   return (
     <details className="card" open={open}>
       <summary style={{ cursor: "pointer", fontWeight: 600 }}>Start from a template</summary>
       <p className="muted" style={{ marginTop: 8 }}>Pick your kind of business and the right agents are switched on with sensible settings. They ask you first. Anything you have already set up stays as it is.</p>
+      <div style={{ marginBottom: 12 }}>
+        <VoiceButton onText={fromVoice} disabled={filling} />
+        <p className="small muted" style={{ margin: "6px 0 0" }}>Say what you sell, how you sound, and your booking or review link if you have one. Your recording is sent to OpenAI to be turned into text and is not kept.</p>
+        {filling && <p className="small muted" style={{ margin: "6px 0 0" }}>Filling in the form…</p>}
+        {heard && <p role={heard.ok ? "status" : "alert"} className={`small ${heard.ok ? "" : "err-text"}`} style={{ margin: "6px 0 0" }}>{heard.text}</p>}
+      </div>
       <form action={act} className="form-grid">
         <div className="field" style={{ gridColumn: "1 / -1" }}>
           <label htmlFor="pack_pick">Your business</label>
-          <select id="pack_pick" name="pack" className="select" value={pack} onChange={(e) => setPack(e.target.value)}>{packs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+          <select id="pack_pick" name="pack" className="select" value={f.pack} onChange={(e) => set("pack", e.target.value)}>{packs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
           {sel && <p className="small muted" style={{ margin: "6px 0 0" }}>{sel.who}<br /><strong>{sel.blurb}</strong><br />Switches on: {sel.agents.join(", ")}.{sel.later.length ? ` Coming next: ${sel.later.join("; ")}.` : ""}</p>}
         </div>
         <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_about">What you sell and how you sound</label>
-          <textarea id="pack_about" name="about" className="textarea" maxLength={600} placeholder="For example: Family-run plumbing in Austin. Same-day callouts, free quotes. Friendly and straight-talking." /></div>
+          <textarea id="pack_about" name="about" className="textarea" maxLength={600} value={f.about} onChange={(e) => set("about", e.target.value)} placeholder="For example: Family-run plumbing in Austin. Same-day callouts, free quotes. Friendly and straight-talking." /></div>
         <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_book">Booking link</label>
-          <input id="pack_book" name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" maxLength={300} /></div>
+          <input id="pack_book" name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" maxLength={300} value={f.booking_link} onChange={(e) => set("booking_link", e.target.value)} /></div>
         <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_review">Review link</label>
-          <input id="pack_review" name="review_link" className="input" inputMode="url" placeholder="https://g.page/r/… (needed to switch on Reviews)" maxLength={300} /></div>
-        <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="pack_addr">Business mailing address</label>
-          <input id="pack_addr" name="sender_address" className="input" placeholder="Needed to switch on Outbound (cold email must carry one)" maxLength={240} /></div>
+          <input id="pack_review" name="review_link" className="input" inputMode="url" placeholder="https://g.page/r/… (needed to switch on Reviews)" maxLength={300} value={f.review_link} onChange={(e) => set("review_link", e.target.value)} /></div>
+        <div className="field"><label htmlFor="pack_sn">Emails are signed by</label>
+          <input id="pack_sn" name="sender_name" className="input" placeholder="Jane Doe (for Outbound)" maxLength={80} value={f.sender_name} onChange={(e) => set("sender_name", e.target.value)} /></div>
+        <div className="field"><label htmlFor="pack_addr">Business mailing address</label>
+          <input id="pack_addr" name="sender_address" className="input" placeholder="Needed to switch on Outbound" maxLength={240} value={f.sender_address} onChange={(e) => set("sender_address", e.target.value)} /></div>
         <div className="field"><label htmlFor="pack_from">Send between</label>
-          <div className="row"><select id="pack_from" name="window_start" className="select" defaultValue={8} style={{ width: "auto" }}>{hours.slice(0, 24).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select>
+          <div className="row"><select id="pack_from" name="window_start" className="select" value={f.window_start} onChange={(e) => set("window_start", Number(e.target.value))} style={{ width: "auto" }}>{hours.slice(0, 24).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select>
             <span className="muted">and</span>
-            <select name="window_end" aria-label="Send until" className="select" defaultValue={20} style={{ width: "auto" }}>{hours.slice(1).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select></div></div>
+            <select name="window_end" aria-label="Send until" className="select" value={f.window_end} onChange={(e) => set("window_end", Number(e.target.value))} style={{ width: "auto" }}>{hours.slice(1).map((h) => <option key={h} value={h}>{label(h)}</option>)}</select></div></div>
         <div className="field"><label htmlFor="pack_tz">Time zone</label>
-          <input id="pack_tz" name="tz" className="input" defaultValue={tz} placeholder="America/New_York" maxLength={60} /></div>
+          <input id="pack_tz" name="tz" className="input" placeholder="America/New_York" maxLength={60} value={f.tz} onChange={(e) => set("tz", e.target.value)} /></div>
         <div className="row" style={{ gridColumn: "1 / -1" }}>
           <button className="btn btn-primary btn-sm" disabled={pending}>{pending ? "Setting up…" : "Set up these agents"}</button>
           {state?.error && <span role="alert" className="small err-text">{state.error}</span>}{state?.ok && <span role="status" className="small muted">{state.ok}</span>}
