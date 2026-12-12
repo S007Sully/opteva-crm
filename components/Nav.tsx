@@ -20,10 +20,11 @@ const more = [
   { href: "/settings", label: "Settings", icon: <IconGear /> },
 ];
 
-export function Nav() {
+export function Nav({ badges = {} }: { badges?: Record<string, number> }) {
   const path = usePathname();
   const on = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
-  const link = (i: (typeof main)[number]) => <Link key={i.href} href={i.href} aria-current={on(i.href) ? "page" : undefined}>{i.icon}{i.label}</Link>;
+  const link = (i: (typeof main)[number]) => <Link key={i.href} href={i.href} aria-current={on(i.href) ? "page" : undefined}>{i.icon}{i.label}{!!badges[i.href] && <b className="nav-badge" aria-label={`${badges[i.href]} waiting`}>{badges[i.href]}</b>}</Link>;
+  const moreCount = more.reduce((n, i) => n + (badges[i.href] ?? 0), 0);
   const inMore = more.some((i) => on(i.href));
   const [open, setOpen] = useState(false);
   useEffect(() => { setOpen(false); }, [path]);
@@ -33,7 +34,7 @@ export function Nav() {
       {main.map(link)}
       <div className="nav-more">
         <button type="button" className={`nav-more-btn ${inMore ? "here" : ""}`} aria-expanded={open || inMore} aria-controls="nav-more-list" onClick={() => setOpen((o) => !o)}>
-          <span className="dots" aria-hidden="true">⋯</span>More
+          <span className="dots" aria-hidden="true">⋯</span>More{!!moreCount && <b className="nav-badge" aria-label={`${moreCount} waiting`}>{moreCount}</b>}
         </button>
         <div id="nav-more-list" className={`nav-more-list ${open ? "open" : ""} ${inMore ? "pinned" : ""}`}>{more.map(link)}</div>
       </div>

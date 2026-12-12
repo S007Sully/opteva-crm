@@ -81,6 +81,23 @@ export function Approval({ a }: { a: ActionRow }) {
   );
 }
 
+/** The review list on Today: the first few things waiting, the same cards as the Agents page, and a link to the rest. */
+export function ApprovalsPanel({ queue, total, rendering }: { queue: ActionRow[]; total: number; rendering: RenderRow[] }) {
+  if (!queue.length && !rendering.length) return null;
+  return (
+    <>
+      {!!queue.length && (
+        <div className="card ai" id="waiting">
+          <h2><span>Waiting for you</span><span className="pill today">{total} to review</span></h2>
+          <div className="list">{queue.map((a) => <Approval key={a.id} a={a} />)}</div>
+          {total > queue.length && <p style={{ margin: "10px 0 0" }}><Link href="/agents">See all {total} on the Agents page</Link></p>}
+        </div>
+      )}
+      <Rendering rows={rendering} />
+    </>
+  );
+}
+
 /** Videos being made. Refreshes itself until they are ready, so the card appears without a reload. */
 export function Rendering({ rows }: { rows: RenderRow[] }) {
   const router = useRouter();

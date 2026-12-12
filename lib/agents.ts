@@ -80,7 +80,7 @@ export async function decideAction(actionId: string, decision: "approve" | "dism
   if (!claimed) return { ok: false, message: "Someone already handled that one." };
   const r = await executeAction(db, claimed, ctx.userId);
   await db.from("crm_agent_actions").update({ status: r.ok ? "done" : "failed", result: r.message }).eq("id", actionId);
-  revalidatePath("/agents"); revalidatePath("/inbox"); revalidatePath("/tasks");
+  revalidatePath("/"); revalidatePath("/agents"); revalidatePath("/inbox"); revalidatePath("/tasks");
   return r.ok ? { ok: true, message: r.message } : { ok: false, message: r.message };
 }
 

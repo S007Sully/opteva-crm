@@ -6,6 +6,8 @@ import { kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
 import { TodaysFocus } from "@/components/Focus";
 import { todaysFocus } from "@/lib/digest";
+import { ApprovalsPanel } from "@/components/Agents";
+import { loadQueue } from "@/lib/agents/queue";
 
 export default async function Dashboard() {
   const ctx = await getContext();
@@ -20,7 +22,7 @@ export default async function Dashboard() {
     sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc).gte("created_at", weekAgo),
     sb.from("crm_tasks").select("id, title, due_at, done, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).eq("done", false).lte("due_at", endOfToday.toISOString()).order("due_at").limit(6),
     sb.from("crm_activities").select("id, kind, body, created_at, direction, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).order("created_at", { ascending: false }).limit(8),
-    ctx.canWrite ? sb.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("location_id", loc).eq("status", "pending") : Promise.resolve({ count: 0 }),
+    ctx.canWrite ? loadQueue(sb, loc, 3).catch(() => null) : Promise.resolve(null),
   ]);
 
   const all = deals.data ?? [];
@@ -47,7 +49,7 @@ export default async function Dashboard() {
         {ctx.canWrite && <div className="row"><Link href="/contacts?new=1" className="btn btn-ghost">Add contact</Link><Link href="/pipeline?new=1" className="btn btn-primary">New deal</Link></div>}
       </div>
 
-      {!!waiting.count && <Link href="/agents" className="card ai" style={{ display: "block" }}><strong>{waiting.count} agent {waiting.count === 1 ? "action is" : "actions are"} waiting for your approval.</strong> <span className="muted">Review and send</span></Link>}
+      {waiting && <ApprovalsPanel queue={waiting.queue} total={waiting.total} rendering={waiting.rendering} />}
 
       {focus && <TodaysFocus f={focus} />}
 
