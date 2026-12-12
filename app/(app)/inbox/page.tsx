@@ -3,6 +3,7 @@ import { ago, fullName, getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ghlStatus } from "@/lib/ghl";
 import { ReplyForm } from "@/components/ReplyForm";
+import { TriageChip, TriageNote, type TriageView } from "@/components/Triage";
 
 export const maxDuration = 60;
 
@@ -20,6 +21,10 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
     const c = m.crm_contacts as unknown as C | null;
     if (c && !threads.has(c.id)) threads.set(c.id, { contact: c, last: m });
   }
+  // What each conversation's last message is about, where it was inbound.
+  const lastIds = [...threads.values()].filter((t) => t.last.direction === "inbound").map((t) => t.last.id);
+  const triageRows = lastIds.length ? ((await sb.from("crm_triage").select("activity_id, label, urgency, summary, suggestion").in("activity_id", lastIds)).data ?? []) : [];
+  const triage = new Map(triageRows.map((r) => [r.activity_id as string, r as unknown as TriageView]));
   const everyone = [...threads.values()];
   // Groups by who spoke last. Quiet after three days means "no response yet".
   const QUIET = 3 * 86400_000;
@@ -29,7 +34,10 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
   for (const t of everyone) counts[groupOf(t) as keyof typeof counts]++;
   const tabs = [["needs", "Needs reply"], ["waiting", "Waiting on them"], ["quiet", "No response yet"], ["all", "All"]] as const;
   const g = tabs.some(([k]) => k === sp.g) ? sp.g! : counts.needs ? "needs" : "all";
-  const list = g === "all" ? everyone : everyone.filter((t) => groupOf(t) === g);
+  const rank = (t: (typeof everyone)[number]) => (triage.get(t.last.id)?.urgency === "urgent" ? 0 : 1);
+  const picked = g === "all" ? everyone : everyone.filter((t) => groupOf(t) === g);
+  // Needs reply: urgent ones first, then newest. Other groups stay newest first.
+  const list = g === "needs" ? [...picked].sort((a, b) => rank(a) - rank(b)) : picked;
   const activeId = sp.c ?? (sp.new ? undefined : list[0]?.contact.id);
   let active: { contact: C; last: (typeof all)[number] | null } | undefined = everyone.find((t) => t.contact.id === activeId);
   // Starting a new conversation: the contact has no messages yet, so load them directly.
@@ -97,6 +105,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <strong style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>{fullName(t.contact)}<span className="muted small" style={{ fontWeight: 400 }}>{ago(t.last.created_at)}</span></strong>
                   <span className="preview" style={{ display: "block" }}>{t.last.body}</span>
+                  {triage.get(t.last.id) && <span style={{ display: "block", marginTop: 4 }}><TriageChip t={triage.get(t.last.id)!} /></span>}
                 </span>
               </Link>
             ))}
@@ -104,6 +113,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
           <div className="card convo">
             <Link href={`/inbox?g=${g}`} className="btn btn-ghost btn-sm only-mobile" style={{ marginBottom: 10 }}>← All conversations</Link>
             {active && <h2><Link href={`/contacts/${active.contact.id}`}>{fullName(active.contact)}</Link></h2>}
+            {active?.last && triage.get(active.last.id) && <TriageNote t={triage.get(active.last.id)!} />}
             {active && !messages.length && <p className="muted">No messages yet. Write the first one below.</p>}
             <div className="messages">
               {messages.map((m) => (

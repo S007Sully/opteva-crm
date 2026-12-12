@@ -9,6 +9,8 @@ import { todaysFocus } from "@/lib/digest";
 import { ApprovalsPanel } from "@/components/Agents";
 import { loadQueue } from "@/lib/agents/queue";
 import { LocalTime } from "@/components/LocalTime";
+import { TriageChip, type TriageView } from "@/components/Triage";
+import { needsReply } from "@/lib/triageDefs";
 
 export default async function Dashboard() {
   const ctx = await getContext();
@@ -26,6 +28,17 @@ export default async function Dashboard() {
     ctx.canWrite ? loadQueue(sb, loc, 3).catch(() => null) : Promise.resolve(null),
     sb.from("crm_appointments").select("id, title, start_at, status, contact_id, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).in("status", ["booked", "confirmed"]).gte("end_at", new Date().toISOString()).lte("start_at", new Date(Date.now() + 36 * 3600e3).toISOString()).order("start_at").limit(6),
   ]);
+
+  // Urgent messages nobody has answered yet: the newest urgent read per contact, with no outbound message after it.
+  const urgentRows = ctx.canWrite ? ((await sb.from("crm_triage").select("contact_id, label, urgency, summary, suggestion, created_at, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).eq("urgency", "urgent").gte("created_at", new Date(Date.now() - 3 * 86400e3).toISOString()).order("created_at", { ascending: false }).limit(12)).data ?? []) : [];
+  const urgentIds = [...new Set(urgentRows.map((r) => r.contact_id as string))];
+  const replied = urgentIds.length ? ((await sb.from("crm_activities").select("contact_id, created_at").eq("location_id", loc).eq("direction", "outbound").in("kind", ["sms", "email"]).in("contact_id", urgentIds).gte("created_at", new Date(Date.now() - 3 * 86400e3).toISOString())).data ?? []) : [];
+  const seenU = new Set<string>();
+  const urgent = urgentRows.filter((r) => {
+    if (seenU.has(r.contact_id as string) || !needsReply(r.label as never)) return false;
+    seenU.add(r.contact_id as string);
+    return !replied.some((o) => o.contact_id === r.contact_id && o.created_at > r.created_at);
+  }).slice(0, 4);
 
   const all = deals.data ?? [];
   const open = all.filter((d) => d.status === "open");
@@ -52,6 +65,21 @@ export default async function Dashboard() {
       </div>
 
       {waiting && <ApprovalsPanel queue={waiting.queue} total={waiting.total} rendering={waiting.rendering} />}
+
+      {urgent.length > 0 && (
+        <div className="card ai">
+          <h2><span>Needs a person now</span><Link href="/inbox?g=needs">Inbox</Link></h2>
+          <div className="list">{urgent.map((r) => {
+            const c = r.crm_contacts as unknown as { id: string; first_name: string | null; last_name: string | null; email: string | null } | null;
+            return (
+              <div className="list-item" key={r.contact_id as string}>
+                <div className="body"><strong>{c ? <Link href={`/inbox?c=${c.id}`}>{fullName(c)}</Link> : "Unknown contact"}</strong><p className="muted small" style={{ margin: 0 }}>{r.summary}{r.suggestion ? ` Next: ${r.suggestion}` : ""}</p></div>
+                <span className="muted small">{ago(r.created_at)}</span>
+                <TriageChip t={r as unknown as TriageView} />
+              </div>);
+          })}</div>
+        </div>
+      )}
 
       {!!coming.data?.length && (
         <div className="card">

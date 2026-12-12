@@ -7,6 +7,7 @@ import { mapMessage } from "@/lib/messages";
 import { isMissedCall } from "@/lib/calls";
 import { mapAppointment } from "@/lib/calendar";
 import { enqueueAgents, processRuns } from "@/lib/agents/runtime";
+import { triageContact } from "@/lib/triage";
 
 export const maxDuration = 30;
 
@@ -260,6 +261,8 @@ export async function POST(req: NextRequest) {
       const runs = await enqueueAgents(db, base as { agency_id: string; location_id: string }, await contactId(ghlId), missedCall ? ["contact", "missed_call"] : ["contact"]);
       agentRuns = runs.length;
       if (runs.length) after(() => processRuns(runs));
+      // Read and label the new message for the Inbox. Never blocks the sync; the cron sweep catches anything missed.
+      if (type === "InboundMessage") { const cid = await contactId(ghlId); after(() => triageContact(db, cid).catch(() => null)); }
     }
   } catch (e) { console.warn("[ghl-webhook] agent queue failed", e instanceof Error ? e.message : "unknown"); }
   console.log("[ghl-webhook] done", { type, dealsSynced: deals, messagesAdded: messages, agentRuns });
