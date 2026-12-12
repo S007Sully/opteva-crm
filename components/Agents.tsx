@@ -7,7 +7,7 @@ import { applyPack, createPosts, decideAction, saveAgent, testAgent, type AgentS
 export type ActionRow = { id: string; tool: string; title: string; detail: string | null; note: string | null; input: Record<string, unknown>; created_at: string; contactId: string | null; contactName: string; agentName: string; ago: string };
 export type AgentView = {
   kind: string; scope: "contact" | "business"; name: string; blurb: string; trigger: string; enabled: boolean; mode: "approve" | "auto";
-  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number; videos_per_week: number; quiet_days: number; max_touches: number; remind_hours: number };
+  config: { instructions: string; booking_link: string; tz: string; window_start: number; window_end: number; weekly: boolean; posts_per_week: number; videos_per_week: number; quiet_days: number; max_touches: number; remind_hours: number; dormant_days: number; max_per_day: number; reactivate_lost: boolean };
 };
 export type RenderRow = { id: string; title: string; progress: number; queuedFor: number; status: string; ago: string };
 export type RunRow = { id: string; agentName: string; contactId: string | null; contactName: string; status: string; text: string | null; ago: string; trigger: string };
@@ -197,7 +197,7 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
         <div className="field"><label htmlFor={`${v.kind}_mode`}>Autonomy</label>
           <select id={`${v.kind}_mode`} name="mode" className="select" value={mode} onChange={(e) => setMode(e.target.value as "approve" | "auto")}>
             <option value="approve">Ask me first (recommended)</option><option value="auto">Send by itself</option></select></div>
-        {mode === "auto" && <div className="notice" style={{ gridColumn: "1 / -1" }}>{biz ? "It will schedule posts to your live accounts without anyone looking, in your business name. Anything with a [placeholder] still waits for you." : (v.kind === "appointment" ? "It will text and email people about their appointments without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "follow_up" ? "It will text and email people who went quiet without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : "It will text and email new leads without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone the team already contacted still waits for you.")}</div>}
+        {mode === "auto" && <div className="notice" style={{ gridColumn: "1 / -1" }}>{biz ? "It will schedule posts to your live accounts without anyone looking, in your business name. Anything with a [placeholder] still waits for you." : (v.kind === "reactivation" ? "It will text and email past customers without anyone looking, in your business name, up to your daily limit. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "appointment" ? "It will text and email people about their appointments without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : v.kind === "follow_up" ? "It will text and email people who went quiet without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone who wrote back or was contacted by the team in the meantime still waits for you." : "It will text and email new leads without anyone looking, in your business name. Anything with a [placeholder], anything outside the sending hours, and anyone the team already contacted still waits for you.")}</div>}
         {!biz && <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_book`}>Booking link</label>
           <input id={`${v.kind}_book`} name="booking_link" className="input" inputMode="url" placeholder="https://… (optional)" defaultValue={v.config.booking_link} maxLength={300} /></div>}
         {v.kind === "follow_up" && <>
@@ -205,6 +205,14 @@ export function AgentCard({ v, contacts }: { v: AgentView; contacts: { id: strin
             <input id={`${v.kind}_qd`} name="quiet_days" type="number" min={1} max={14} className="input" defaultValue={v.config.quiet_days} /></div>
           <div className="field"><label htmlFor={`${v.kind}_mt`}>Follow up at most</label>
             <input id={`${v.kind}_mt`} name="max_touches" type="number" min={1} max={5} className="input" defaultValue={v.config.max_touches} /></div>
+        </>}
+        {v.kind === "reactivation" && <>
+          <div className="field"><label htmlFor={`${v.kind}_dd`}>Quiet for this many days</label>
+            <input id={`${v.kind}_dd`} name="dormant_days" type="number" min={30} max={730} className="input" defaultValue={v.config.dormant_days} /></div>
+          <div className="field"><label htmlFor={`${v.kind}_mpd`}>Write to at most this many people a day</label>
+            <input id={`${v.kind}_mpd`} name="max_per_day" type="number" min={1} max={50} className="input" defaultValue={v.config.max_per_day} /></div>
+          <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor={`${v.kind}_lost`}>Also include</label>
+            <label className="row" style={{ fontWeight: 400, color: "var(--ink)" }}><input id={`${v.kind}_lost`} type="checkbox" name="reactivate_lost" defaultChecked={v.config.reactivate_lost} /> Leads marked lost, not just past customers</label></div>
         </>}
         {v.kind === "appointment" && <div className="field"><label htmlFor={`${v.kind}_rh`}>Remind them this many hours before</label>
           <input id={`${v.kind}_rh`} name="remind_hours" type="number" min={1} max={72} className="input" defaultValue={v.config.remind_hours} /></div>}

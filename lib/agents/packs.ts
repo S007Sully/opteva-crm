@@ -20,11 +20,12 @@ export const PACKS: Record<PackId, Pack> = {
     id: "local_service", name: "Local service business",
     who: "Plumbers, clinics, salons, cleaners, contractors, studios: people who book visits and lose jobs to whoever answers first.",
     blurb: "Answers every new lead and missed call in minutes, keeps the calendar full, and chases people who go quiet.",
-    later: ["Reactivation (win back past customers)", "Reviews (ask happy customers)"],
+    later: ["Reviews (ask happy customers)"],
     parts: [
       { kind: "speed_to_lead", set: {}, says: (a) => `${aboutLine(a)}Our goal is to get the lead booked for a visit, quote or consult. Find out what they need and, if it matters to the job, where they are. Keep it friendly and plain, like a neighbour who runs the shop.` },
       { kind: "missed_call", set: {}, says: (a) => `${aboutLine(a)}People who call us usually want to book or ask a quick question. Keep the text warm and short, and say a person will get back to them during business hours.` },
       { kind: "appointment", set: { remind_hours: 24 }, says: (a) => `${aboutLine(a)}Customers often forget or get busy, so keep reminders light and easy to reply to. For rebooking, be understanding. Life happens.` },
+      { kind: "reactivation", set: { dormant_days: 90, max_per_day: 5 }, says: (a) => `${aboutLine(a)}These are past customers we have not spoken to in a while. Sound like the owner dropping a friendly line to someone they have helped before. Mention the kind of job we did for them if the record shows it. Offer to help with anything that has come up since.` },
       { kind: "follow_up", set: { quiet_days: 2, max_touches: 3 }, says: (a) => `${aboutLine(a)}These are people who asked about a job or quote and went quiet. Be helpful, not pushy. Offer to answer a question or hold a time for them.` },
     ],
   },

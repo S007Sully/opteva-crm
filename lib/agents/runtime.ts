@@ -11,7 +11,7 @@ import { supabaseAdmin } from "../supabase/server";
 import { brandFromProfile } from "../../motion/brand";
 import { enqueueRender } from "../render/jobs";
 import { planVideoSpec } from "./videoPlanner";
-import { ActionInput, AGENTS, apptStage, LOOKBACK_DAYS, NOSHOW_WINDOW_H, CANCEL_WINDOW_H, openTimesOn, whenIn, type ApptFacts, type ApptStage, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
+import { ActionInput, AGENTS, apptStage, lastTouch, LOOKBACK_DAYS, NOSHOW_WINDOW_H, CANCEL_WINDOW_H, openTimesOn, whenIn, type ApptFacts, type ApptStage, canEmail, canText, Config, defaultConfig, inSendWindow, isKind, isMondayMorning, localParts, OUTBOUND, outboundText, TOOLS, VideoRequest, weekKey, type ActionTool, type AgentConfig, type AgentEvent, type AgentDef, type Facts } from "./defs";
 
 /**
  * The agent runtime: queue a run, let the model decide, then either wait for a person or act.
@@ -38,14 +38,14 @@ const cfgOf = (raw: unknown): AgentConfig => Config.safeParse(raw ?? {}).data ??
 export async function loadFacts(db: Db, contactId: string): Promise<(Facts & { id: string; location_id: string; agency_id: string; first_name: string | null; last_name: string | null; ghl_contact_id: string | null }) | null> {
   const touch = (dir: "inbound" | "outbound") => db.from("crm_activities").select("created_at, kind", { count: "exact" }).eq("contact_id", contactId).eq("direction", dir).in("kind", ["sms", "email", "call"]).order("created_at", { ascending: false }).limit(1);
   const [{ data: c }, out, inn] = await Promise.all([
-    db.from("crm_contacts").select("id, agency_id, location_id, first_name, last_name, email, phone, status, source, created_at, sms_opt_out, email_opt_out, ghl_contact_id").eq("id", contactId).maybeSingle(),
+    db.from("crm_contacts").select("id, agency_id, location_id, first_name, last_name, email, phone, status, source, created_at, sms_opt_out, email_opt_out, ghl_contact_id, last_activity_at").eq("id", contactId).maybeSingle(),
     touch("outbound"), touch("inbound"),
   ]);
   if (!c) return null;
   const lastIn = inn.data?.[0]?.created_at ?? null;
   // Messages and calls from us since they last wrote. Zero when they wrote last.
   const since = lastIn ? await db.from("crm_activities").select("id", { count: "exact", head: true }).eq("contact_id", contactId).eq("direction", "outbound").in("kind", ["sms", "email", "call"]).gt("created_at", lastIn) : null;
-  return { ...c, outbound: out.count ?? 0, inbound: inn.count ?? 0, lastOutboundAt: out.data?.[0]?.created_at ?? null, lastOutboundKind: out.data?.[0]?.kind ?? null, lastInboundAt: lastIn, lastInboundKind: inn.data?.[0]?.kind ?? null, unanswered: since ? since.count ?? 0 : out.count ?? 0 };
+  return { ...c, lastActivityAt: c.last_activity_at ?? null, outbound: out.count ?? 0, inbound: inn.count ?? 0, lastOutboundAt: out.data?.[0]?.created_at ?? null, lastOutboundKind: out.data?.[0]?.kind ?? null, lastInboundAt: lastIn, lastInboundKind: inn.data?.[0]?.kind ?? null, unanswered: since ? since.count ?? 0 : out.count ?? 0 };
 }
 
 /** Called from the webhook. Queues a run for each switched-on contact agent that wants this contact. Returns the new run ids. */
@@ -222,6 +222,47 @@ export async function pickAppointment(db: Db, run: Row, manual: boolean, cfg: Ag
   return { appt, stage };
 }
 
+/**
+ * Queue win-back messages for every switched-on reactivation agent, inside that business's sending hours.
+ * Past customers (and lost leads if the owner asked) with no contact for `dormant_days`. Slow on purpose:
+ * at most `max_per_day` runs per business per day, so a big old list is worked through gently and auto mode can never blast it.
+ */
+export async function startReactivations(db: Db, now = new Date()): Promise<string[]> {
+  const { data: agents } = await db.from("crm_agents").select("id, agency_id, location_id, kind, config").eq("enabled", true).eq("kind", "reactivation");
+  const ids: string[] = [];
+  for (const a of agents ?? []) {
+    const cfg = Config.safeParse(a.config ?? {}).data ?? defaultConfig();
+    if (!inSendWindow(cfg, now)) continue;
+    const today = await db.from("crm_agent_runs").select("id", { count: "exact", head: true }).eq("agent_id", a.id).eq("trigger", "schedule").gte("created_at", new Date(now.getTime() - 86400e3).toISOString());
+    const room = Math.min(cfg.max_per_day - (today.count ?? 0), BACKLOG_MAX - (await backlog(db, a.id)), 3);
+    if (room <= 0) continue;
+    const cutoff = new Date(now.getTime() - cfg.dormant_days * 86400e3).toISOString();
+    const { data: found } = await db.from("crm_contacts").select("id").eq("location_id", a.location_id).in("status", cfg.reactivate_lost ? ["customer", "lost"] : ["customer"])
+      .or(`last_activity_at.is.null,last_activity_at.lt.${cutoff}`).order("last_activity_at", { ascending: false, nullsFirst: false }).limit(60);
+    const candidates = (found ?? []).map((c) => c.id as string);
+    const booked = await haveUpcoming(db, a.location_id, candidates, now);
+    let queued = 0, looked = 0;
+    for (const contactId of candidates) {
+      if (queued >= room || looked++ >= 30) break;
+      if (booked.has(contactId)) continue;
+      const facts = await loadFacts(db, contactId);
+      if (!facts || facts.location_id !== a.location_id || AGENTS.reactivation.eligible(facts, false, now, cfg)) continue;
+      // Nothing waiting on this person, and no other agent working on them lately.
+      const recent = new Date(now.getTime() - 15 * 60_000).toISOString();
+      const [waiting, other] = await Promise.all([
+        db.from("crm_agent_actions").select("id", { count: "exact", head: true }).eq("contact_id", contactId).in("status", ["pending", "executing"]),
+        db.from("crm_agent_runs").select("id", { count: "exact", head: true }).eq("contact_id", contactId).neq("agent_id", a.id).in("status", ["queued", "running", "done"]).gte("created_at", recent),
+      ]);
+      if (waiting.count || other.count) continue;
+      const { data } = await db.from("crm_agent_runs").upsert(
+        { agency_id: a.agency_id, location_id: a.location_id, agent_id: a.id, contact_id: contactId, trigger: "schedule", dedupe_key: AGENTS.reactivation.dedupe(contactId, now) },
+        { onConflict: "agent_id,dedupe_key", ignoreDuplicates: true }).select("id");
+      for (const r of data ?? []) { ids.push(r.id); queued++; }
+    }
+  }
+  return ids;
+}
+
 /** Cron safety net: finish runs the webhook queued but did not complete, start weekly plans, and close out runs that died mid-flight. */
 export async function sweepAgentRuns(budgetMs = 30_000) {
   const db = supabaseAdmin();
@@ -229,7 +270,7 @@ export async function sweepAgentRuns(budgetMs = 30_000) {
   // A run still "running" after five minutes died. Whatever it already did is in crm_agent_actions; it is not retried.
   const dead = await db.from("crm_agent_runs").update({ status: "failed", error: "Interrupted. Check what it already did before trying again.", finished_at: new Date().toISOString() })
     .eq("status", "running").lt("started_at", new Date(Date.now() - 8 * 60_000).toISOString()).select("id");
-  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[])), ...(await startAppointments(db).catch(() => [] as string[]))];
+  const planned = [...(await startWeeklyPlans(db).catch(() => [] as string[])), ...(await startFollowUps(db).catch(() => [] as string[])), ...(await startAppointments(db).catch(() => [] as string[])), ...(await startReactivations(db).catch(() => [] as string[]))];
   // Queued for 20 seconds or more means the webhook's own pass did not pick it up. Weekly plans start right away.
   const { data: due } = await db.from("crm_agent_runs").select("id").eq("status", "queued").lt("created_at", new Date(Date.now() - 20_000).toISOString()).order("created_at").limit(10);
   const todo = [...new Set([...planned, ...(due ?? []).map((r) => r.id)])];
@@ -299,6 +340,8 @@ export async function processRun(runId: string): Promise<void> {
         ? `Now: ${new Date().toISOString()}. Business time zone: ${cfg.tz}. This message is a ${pick.stage === "remind" ? "REMINDER" : pick.stage === "noshow" ? "NO-SHOW RECOVERY" : "CANCELLATION RECOVERY"}.\n<appointment>\nTitle: ${clip(pick.appt.title, 200)}\nCalendar: ${pick.appt.calendar_name ?? "unknown"}\nWhen: ${whenIn(pick.appt.start_at, cfg.tz)} (${cfg.tz})\nStatus: ${pick.appt.status}\n</appointment>${manual ? "\n(A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
         : def.kind === "follow_up"
         ? `Now: ${new Date().toISOString()}. ${manual && !facts.lastOutboundAt ? "A team member is testing you on this record; there has been no outreach yet, so write the first nudge as if there had." : `This is follow-up attempt ${Math.max(1, facts.unanswered ?? 1)} of ${cfg.max_touches}. Our last ${facts.lastOutboundKind ?? "message"} to them was ${day(facts.lastOutboundAt)}${facts.lastInboundAt ? `; they last wrote ${day(facts.lastInboundAt)}` : "; they have not written back"}.`}${manual ? " (A team member is running you on this record; behave exactly as you would for a real one.)" : ""}`
+        : def.kind === "reactivation"
+        ? `Now: ${new Date().toISOString()}. ${facts.status === "customer" ? "They are a past customer." : `Their status is ${facts.status}.`} We last had any contact with them about ${Math.round((Date.now() - new Date(lastTouch(facts)).getTime()) / 86400e3 / 7)} weeks ago (${day(lastTouch(facts))}).${facts.lastInboundAt ? ` They last wrote ${day(facts.lastInboundAt)}.` : ""}${manual ? " (A team member is testing you on this record; behave exactly as you would for a real win-back.)" : ""}`
         : def.kind === "missed_call"
         ? `Now: ${new Date().toISOString()}. ${facts.lastInboundAt ? `They called at ${facts.lastInboundAt} and nobody answered.` : "A team member is testing you on this record; write the text as if they had just called and nobody answered."}${manual ? " (A team member is running you on this record; behave exactly as you would for a real call.)" : ""}`
         : `Now: ${new Date().toISOString()}. The lead just arrived${manual ? " (a team member is testing you on this record; behave exactly as you would for a real lead)" : ""}.`;
