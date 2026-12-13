@@ -24,9 +24,9 @@ export function StudioFrame() {
 
   return (
     <div className="studio-frame">
-      {!signedIn && <div className="notice" role="status">Could not sign you in automatically. Log in below with your Opteva email and password.</div>}
+      {!signedIn && <div className="notice" role="status">Could not sign you in automatically. Log in below with your email and password.</div>}
       {src
-        ? <iframe src={src} title="Opteva content studio" allow="clipboard-write; clipboard-read; camera; microphone; fullscreen" />
+        ? <iframe src={src} title="Content studio" allow="clipboard-write; clipboard-read; camera; microphone; fullscreen" />
         : <div className="card empty" role="status"><strong>Opening your studio…</strong></div>}
       <a className="small muted" href={ORIGIN} target="_blank" rel="noreferrer">Open the studio in its own tab</a>
     </div>

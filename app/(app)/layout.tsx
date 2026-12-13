@@ -1,7 +1,9 @@
 import { getContext } from "@/lib/context";
+import { brand } from "@/lib/brand";
 import { Nav } from "@/components/Nav";
 import { Wordmark } from "@/components/Wordmark";
 import { LocationSwitcher } from "@/components/LocationSwitcher";
+import { SystemBar } from "@/components/SystemBar";
 import { AskAi } from "@/components/AskAi";
 import { signOut } from "../login/actions";
 
@@ -20,8 +22,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         </div>
       </aside>
       <main className="main">
+        <SystemBar />
         {ctx.current ? children : (
-          <div className="card empty"><strong>No business is linked to your account yet.</strong>Ask your opteva admin to add you to a location.</div>
+          <div className="card empty"><strong>No business is linked to your account yet.</strong>Ask your {brand.name} admin to add you to a location.</div>
         )}
       </main>
       {ctx.current && <AskAi business={ctx.current.name} canWrite={ctx.canWrite} />}

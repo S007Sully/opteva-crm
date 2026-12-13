@@ -8,7 +8,7 @@ export const plainText = (v: unknown) =>
   String(v ?? "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim().slice(0, 5000);
 
 /** Domains we send from. Mail from one of these is ours, whatever direction GHL reports. Override with OWN_EMAIL_DOMAINS. */
-const OWN_DOMAINS = () => (process.env.OWN_EMAIL_DOMAINS ?? "opteva.ai").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+const OWN_DOMAINS = () => (process.env.OWN_EMAIL_DOMAINS ?? process.env.NEXT_PUBLIC_BRAND_DOMAIN ?? "opteva.ai").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
 
 function senderDomain(msg: Msg): string | null {
   const raw = msg.from ?? msg.fromEmail ?? msg.meta?.email?.from ?? msg.meta?.email?.fromEmail ?? msg.sender;

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { brand as wl } from "@/lib/brand";
 import { getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { Studio, type SavedDraft } from "@/components/Studio";
@@ -15,12 +16,12 @@ export default async function StudioPage({ searchParams }: { searchParams: Promi
   if (!ctx.canWrite) return (
     <>
       <div className="head"><div><h1>Studio</h1><p>Content for your business</p></div></div>
-      <div className="card empty"><strong>The studio is for the team.</strong>Ask your opteva contact if you need content prepared.</div>
+      <div className="card empty"><strong>The studio is for the team.</strong>Ask {wl.support} if you need content prepared.</div>
     </>
   );
   const head = (
     <div className="head">
-      <div><h1>Studio</h1><p>{copy ? "Emails, texts, ads and posts in your brand voice" : "Your Opteva content studio: create, check, schedule and publish"}</p></div>
+      <div><h1>Studio</h1><p>{copy ? "Emails, texts, ads and posts in your brand voice" : "Your content studio: create, check, schedule and publish"}</p></div>
       <nav className="row" aria-label="Studio sections">
         <Link href="/studio" className={`btn btn-sm ${copy ? "btn-ghost" : "btn-primary"}`} aria-current={copy ? undefined : "page"}>Content studio</Link>
         <Link href="/studio?tab=copy" className={`btn btn-sm ${copy ? "btn-primary" : "btn-ghost"}`} aria-current={copy ? "page" : undefined}>Writer</Link>

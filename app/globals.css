@@ -323,3 +323,16 @@ tbody tr:hover { background: #fafcfd; }
   .studio { grid-template-columns: minmax(0, 1fr); }
   .thero { gap: 14px; }
 }
+
+/* Tasks: view and owner toggles, list view */
+.tbar { display: flex; gap: 12px; flex-wrap: wrap; }
+.seg { display: inline-flex; background: #fff; border-radius: 999px; padding: 3px; box-shadow: var(--shadow); }
+.seg a { padding: 7px 14px; border-radius: 999px; font-weight: 600; color: var(--muted); min-height: 32px; display: inline-flex; align-items: center; }
+.seg a[aria-current="true"] { background: var(--navy); color: #fff; }
+.tlist { display: flex; flex-direction: column; gap: 16px; }
+
+/* System states */
+.sysbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 16px; border-radius: var(--r-md); background: #fff7e6; color: var(--warn); font-weight: 600; box-shadow: var(--shadow); }
+.sysbar button { margin-left: auto; }
+.installbar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: var(--r-md); background: var(--aqua-soft); color: var(--navy); font-weight: 600; }
+.installbar button { margin-left: auto; }

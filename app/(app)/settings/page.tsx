@@ -1,4 +1,5 @@
 import { ago, getContext } from "@/lib/context";
+import { brand as wl } from "@/lib/brand";
 import { ghl, ghlStatus } from "@/lib/ghl";
 import { supabaseAdmin, supabaseServer } from "@/lib/supabase/server";
 import { SyncPipeline } from "@/components/SyncPipeline";
@@ -19,7 +20,7 @@ const ready0 = (st: string) => st === "ready";
 
 export default async function Settings() {
   const ctx = await getContext();
-  if (!ctx.canWrite) return <div className="card empty"><strong>Settings are for the team.</strong>Ask your opteva contact if something needs changing.</div>;
+  if (!ctx.canWrite) return <div className="card empty"><strong>Settings are for the team.</strong>Ask {wl.support} if something needs changing.</div>;
   const loc = ctx.current!.id;
   const sb = await supabaseServer();
   const [status, stages, defs, rules] = await Promise.all([

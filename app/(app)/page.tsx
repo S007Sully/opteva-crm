@@ -41,7 +41,7 @@ export default async function Dashboard() {
       <div className="head">
         <div>
           <h1>{ctx.current!.name}</h1>
-          <p>Welcome back, {firstName}. Here’s where things stand.</p>
+          <p>{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })} · Good {new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening"}, {firstName}.</p>
         </div>
         {ctx.canWrite && <div className="row"><Link href="/contacts?new=1" className="btn btn-ghost">Add contact</Link><Link href="/pipeline?new=1" className="btn btn-primary">New deal</Link></div>}
       </div>
@@ -49,10 +49,10 @@ export default async function Dashboard() {
       {focus && <TodaysFocus f={focus} />}
 
       <div className="grid kpis">
-        <div className="card kpi"><div className="label">Open pipeline</div><div className="value">{money(pipelineValue)}</div><div className="hint">{open.length} open deals</div></div>
-        <div className="card kpi"><div className="label">Won</div><div className="value">{money(won.reduce((s, d) => s + Number(d.value), 0))}</div><div className="hint">{won.length} deals closed</div></div>
+        <div className="card kpi"><div className="label">Open opportunities</div><div className="value">{money(pipelineValue)}</div><div className="hint">{open.length} open deals · {closed ? Math.round((won.length / closed) * 100) : 0}% win rate</div></div>
         <div className="card kpi"><div className="label">New leads</div><div className="value">{newLeads.count ?? 0}</div><div className="hint">Last 7 days</div></div>
-        <div className="card kpi"><div className="label">Win rate</div><div className="value">{closed ? Math.round((won.length / closed) * 100) : 0}%</div><div className="hint">{closed} decided deals</div></div>
+        <div className="card kpi"><div className="label">Conversations</div><div className="value">{focus?.unansweredTotal ?? 0}</div><div className="hint">{focus?.unansweredTotal ? <span className="pill overdue">need a reply</span> : "All answered"}</div></div>
+        <div className="card kpi"><div className="label">Tasks due today</div><div className="value">{(focus?.todayTotal ?? 0) + (focus?.overdueTotal ?? 0)}</div><div className="hint">{focus?.overdueTotal ? <span className="pill overdue">{focus.overdueTotal} overdue</span> : "None overdue"}</div></div>
       </div>
 
       <div className="grid two">
