@@ -14,6 +14,7 @@ const main = [
 ];
 const more = [
   { href: "/studio", label: "Studio", icon: <IconPen /> },
+  { href: "/video", label: "Video Studio", icon: <IconPen /> },
   { href: "/assistant", label: "Assistant", icon: <IconSpark /> },
   { href: "/reports", label: "Reports", icon: <IconChart /> },
   { href: "/settings", label: "Settings", icon: <IconGear /> },

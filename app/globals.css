@@ -336,3 +336,18 @@ tbody tr:hover { background: #fafcfd; }
 .sysbar button { margin-left: auto; }
 .installbar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: var(--r-md); background: var(--aqua-soft); color: var(--navy); font-weight: 600; }
 .installbar button { margin-left: auto; }
+
+/* Video Studio */
+.eyebrow { margin: 0 0 4px; font-size: 11px; letter-spacing: .08em; color: var(--teal); font-weight: 700; }
+.vprev { aspect-ratio: 16/9; border-radius: 12px; background: linear-gradient(145deg, #19294f, #244a72 65%, var(--aqua)); color: #fff; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; padding: 20px; text-align: center; position: relative; }
+.vprev strong { font-size: 18px; } .vprev em { font-style: normal; font-size: 12px; opacity: .8; } .vprev small { opacity: .7; }
+.vcap { position: absolute; bottom: 10px; background: rgba(0,0,0,.6); padding: 3px 10px; border-radius: 6px; font-size: 12px; max-width: 90%; }
+.vplay { width: 64px; height: 64px; border-radius: 50%; border: 0; background: rgba(255,255,255,.18); color: #fff; font-size: 24px; cursor: pointer; }
+.vprop { margin-top: 14px; padding: 12px; border-radius: 12px; background: var(--aqua-soft); } .vprop p { margin: 4px 0; }
+.vopts { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.vopts label { display: flex; gap: 6px; align-items: center; font-weight: 600; } .vopts .select { width: auto; }
+.vtl { display: flex; gap: 4px; margin-bottom: 10px; }
+.vseg { min-width: 0; border: 0; border-radius: 8px; background: var(--aqua-soft); padding: 8px; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--navy); }
+.vseg.on { background: var(--aqua); } .vseg span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .vseg i { font-style: normal; opacity: .7; }
+.vtrack { display: flex; align-items: center; gap: 10px; margin-top: 6px; } .vtrack span { width: 78px; font-size: 12px; color: var(--muted); } .vtrack div { flex: 1; height: 16px; border-radius: 5px; }
+@media (max-width: 760px) { .vtl { flex-direction: column; } .vseg { flex: none !important; } }
