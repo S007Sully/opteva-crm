@@ -1,15 +1,19 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createHash, timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { smsKeyword } from "@/lib/optout";
 import { ghl, V_CONVERSATIONS } from "@/lib/ghl";
 import { mapMessage } from "@/lib/messages";
+import { fromWorkflow, type Body } from "@/lib/ghlWebhook";
+import { checkWebhookSecret } from "@/lib/webhookAuth";
 
 export const maxDuration = 30;
 
 /**
  * GHL -> CRM sync. Point a GHL webhook (or workflow "Webhook" action) at
- *   /api/ghl/webhook?secret=<GHL_WEBHOOK_SECRET>
+ *   /api/ghl/webhook
+ * and send the secret in a header: `x-webhook-secret: <GHL_WEBHOOK_SECRET>` (or `Authorization: Bearer <secret>`).
+ * The legacy `?secret=` query parameter still works during cutover (set GHL_WEBHOOK_ALLOW_QUERY_SECRET=false to refuse it),
+ * but URLs end up in logs, so move off it.
  * Handles: ContactCreate/Update, OpportunityCreate/Update/StageUpdate, InboundMessage/OutboundMessage.
  * Every write is an upsert keyed on the GHL id, so replays are safe.
  *
@@ -18,69 +22,6 @@ export const maxDuration = 30;
  *  - a workflow "Custom Webhook" action, which sends snake_case contact fields, `location.id`
  *    and optional `customData`. Those are translated by fromWorkflow() below.
  */
-type Body = Record<string, any>;
-
-/** A usable value, or undefined. GHL sends the text "null" or an unfilled {{merge.field}} when it has nothing. */
-const str = (v: unknown) => {
-  if (v === undefined || v === null) return undefined;
-  const t = String(v).trim();
-  return !t || t === "null" || t === "undefined" || /^\{\{.*\}\}$/.test(t) ? undefined : t;
-};
-
-/** Translate a workflow webhook into the app-event shape. Custom data wins over standard fields. */
-function fromWorkflow(b: Body): Body {
-  const cd: Body = b.customData ?? b.custom_data ?? {};
-  const msg: Body = typeof b.message === "object" && b.message ? b.message : {};
-  const oppName = str(cd.opportunity_name) ?? str(b.opportunity_name);
-  // Fields only a deal has. If any is present and no explicit opportunity id was sent, plain `id` is the deal.
-  const dealish = ["pipelineId", "pipeline_id", "pipelineStageId", "pipeline_stage_id", "stageId", "stageName", "stage", "monetaryValue", "lead_value", "pipleline_stage"].some((k) => str(b[k]) !== undefined);
-  const explicitOpp = str(cd.opportunity_id) ?? str(b.opportunity_id) ?? str(b.opportunityId);
-  const oppId = explicitOpp ?? (dealish ? str(b.id) : undefined);
-  // Plain `id` and `name` describe the contact, unless they are the only thing identifying a deal.
-  const idIsDeal = !explicitOpp && dealish;
-  const contactId = str(cd.contact_id) ?? str(b.contact_id) ?? str(b.contactId) ?? (idIsDeal ? undefined : str(b.id));
-  const full = str(b.full_name) ?? (idIsDeal ? undefined : str(b.name));
-  const [nameFirst, ...nameRest] = full ? full.trim().split(/\s+/) : [];
-  const msgBody = str(cd.body) ?? str(msg.body) ?? (typeof b.message === "string" ? str(b.message) : undefined) ?? str(b.body);
-  const type = str(cd.type) ?? str(b.type) ?? (oppName || oppId ? "OpportunityUpdate" : msgBody ? "InboundMessage" : "ContactUpdate");
-  const rawTags = cd.tags ?? b.tags;
-  // Drop the text "null" and unfilled {{merge}} values GHL sends for a contact with no tags. Nothing usable means "not sent", so existing tags stay.
-  const tagList = (Array.isArray(rawTags) ? rawTags.map(String) : typeof rawTags === "string" ? rawTags.split(",") : []).map((t) => t.trim()).filter((t) => str(t) !== undefined);
-  const tags = tagList.length ? tagList : undefined;
-  const contact = {
-    contactId, firstName: str(b.first_name) ?? str(b.firstName) ?? nameFirst,
-    lastName: str(b.last_name) ?? str(b.lastName) ?? (nameRest.length ? nameRest.join(" ") : undefined),
-    email: str(b.email), phone: str(b.phone),
-    companyName: str(b.company_name) ?? str(b.companyName), source: str(b.contact_source) ?? str(b.source), tags,
-  };
-  const out: Body = { type, locationId: b.location?.id ?? b.location_id ?? b.locationId ?? cd.location_id, workflow: true, contact };
-  if (type.startsWith("Opportunity")) {
-    Object.assign(out, {
-      id: oppId ?? (b.opportunity_name ? str(b.id) : undefined),
-      name: oppName ?? (idIsDeal ? str(b.name) : undefined), monetaryValue: cd.value ?? b.lead_value ?? b.monetaryValue ?? b.value, status: str(cd.status) ?? str(b.status), contactId,
-      pipelineStageId: str(cd.stage_id) ?? str(b.pipeline_stage_id) ?? str(b.pipelineStageId) ?? str(b.stageId),
-      stageName: str(cd.stage_name) ?? str(b.pipleline_stage) ?? str(b.pipeline_stage) ?? str(b.stageName) ?? str(b.stage),
-    });
-  } else if (type === "InboundMessage" || type === "OutboundMessage") {
-    const t = String(cd.channel ?? msg.type ?? "").toUpperCase();
-    const messageType = t.includes("EMAIL") || t === "3" ? "EMAIL" : t.includes("CALL") || t === "1" ? "CALL" : "SMS";
-    // Workflows send no message id, so build a stable one: the same reply inside the same minute is one message.
-    const minute = new Date().toISOString().slice(0, 16);
-    const messageId = str(cd.message_id) ?? "wf:" + createHash("sha1").update(`${contactId}|${msgBody ?? ""}|${minute}`).digest("hex").slice(0, 24);
-    Object.assign(out, { contactId, body: msgBody, messageType, messageId });
-  } else {
-    Object.assign(out, { id: contactId, ...contact });
-  }
-  return out;
-}
-
-function authorised(req: NextRequest) {
-  const want = process.env.GHL_WEBHOOK_SECRET;
-  const got = req.nextUrl.searchParams.get("secret") ?? "";
-  if (!want || got.length !== want.length) return false;
-  return timingSafeEqual(Buffer.from(got), Buffer.from(want));
-}
-
 const plain = (v: unknown) => String(v ?? "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim().slice(0, 5000);
 
 /** Copy a contact's deals from GHL into the CRM: name, value, stage, status. Keyed on the GHL deal id. */
@@ -142,10 +83,16 @@ async function pullMessages(db: ReturnType<typeof supabaseAdmin>, base: Body, lo
 
 export async function POST(req: NextRequest) {
   // One log line per call, so a delivery can be traced. Never logs the secret or contact details.
-  if (!authorised(req)) {
-    console.warn("[ghl-webhook] 401 wrong or missing secret", { hasSecret: req.nextUrl.searchParams.has("secret"), serverSecretSet: !!process.env.GHL_WEBHOOK_SECRET });
+  const auth = checkWebhookSecret({
+    want: process.env.GHL_WEBHOOK_SECRET,
+    header: req.headers.get("x-webhook-secret"), authorization: req.headers.get("authorization"),
+    query: req.nextUrl.searchParams.get("secret"), allowQuery: process.env.GHL_WEBHOOK_ALLOW_QUERY_SECRET,
+  });
+  if (!auth.ok) {
+    console.warn("[ghl-webhook] 401 wrong or missing secret", { hasHeader: !!req.headers.get("x-webhook-secret"), hasQuery: req.nextUrl.searchParams.has("secret"), serverSecretSet: !!process.env.GHL_WEBHOOK_SECRET });
     return NextResponse.json({ error: "unauthorised" }, { status: 401 });
   }
+  if (auth.via === "query") console.warn("[ghl-webhook] deprecated: secret sent in the URL. Move it to the x-webhook-secret header.");
   const raw: Body = await req.json().catch(() => ({}));
   const b: Body = raw.type && raw.locationId ? raw : fromWorkflow(raw);
   console.log("[ghl-webhook] received", { type: b.type, workflow: !!b.workflow, hasLocation: !!(b.locationId ?? b.location?.id), hasId: !!b.id, hasContact: !!(b.contactId ?? b.contact?.contactId), keys: Object.keys(raw).slice(0, 40) });
