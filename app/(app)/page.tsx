@@ -6,20 +6,28 @@ import { kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
 import { TodaysFocus } from "@/components/Focus";
 import { todaysFocus } from "@/lib/digest";
+import { conversationStats, trend, waitLabel } from "@/lib/kpis";
 
 export default async function Dashboard() {
   const ctx = await getContext();
   const loc = ctx.current!.id;
   const sb = await supabaseServer();
-  const weekAgo = new Date(Date.now() - 7 * 86400e3).toISOString();
+  const DAY = 86400e3;
+  const weekAgo = new Date(Date.now() - 7 * DAY).toISOString();
+  const twoWeeksAgo = new Date(Date.now() - 14 * DAY).toISOString();
+  const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
   const endOfToday = new Date(); endOfToday.setHours(23, 59, 59, 999);
 
-  const [deals, stages, newLeads, tasks, activity] = await Promise.all([
-    sb.from("crm_deals").select("value, status, stage_id").eq("location_id", loc),
+  const [deals, stages, newLeads, prevLeads, tasks, activity, convos, dueToday, overdueTasks] = await Promise.all([
+    sb.from("crm_deals").select("value, status, stage_id, created_at").eq("location_id", loc),
     sb.from("crm_stages").select("id, name, position, color, ghl_pipeline_id, pipeline_name").eq("location_id", loc).order("pipeline_position").order("position"),
     sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc).gte("created_at", weekAgo),
+    sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc).gte("created_at", twoWeeksAgo).lt("created_at", weekAgo),
     sb.from("crm_tasks").select("id, title, due_at, done, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).eq("done", false).lte("due_at", endOfToday.toISOString()).order("due_at").limit(6),
     sb.from("crm_activities").select("id, kind, body, created_at, direction, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).order("created_at", { ascending: false }).limit(8),
+    sb.from("crm_activities").select("contact_id, direction, created_at").eq("location_id", loc).in("kind", ["sms", "email"]).not("contact_id", "is", null).gte("created_at", weekAgo).order("created_at", { ascending: false }).limit(2000),
+    sb.from("crm_tasks").select("id", { count: "exact", head: true }).eq("location_id", loc).eq("done", false).gte("due_at", startOfToday.toISOString()).lte("due_at", endOfToday.toISOString()),
+    sb.from("crm_tasks").select("id", { count: "exact", head: true }).eq("location_id", loc).eq("done", false).lt("due_at", startOfToday.toISOString()),
   ]);
 
   const all = deals.data ?? [];
@@ -27,6 +35,12 @@ export default async function Dashboard() {
   const won = all.filter((d) => d.status === "won");
   const closed = won.length + all.filter((d) => d.status === "lost").length;
   const pipelineValue = open.reduce((s, d) => s + Number(d.value), 0);
+  const since = (from: number, to: number) => all.filter((d) => { const t = Date.now() - new Date(d.created_at).getTime(); return t >= from && t < to; }).reduce((a, d) => a + Number(d.value), 0);
+  const pipelineTrend = trend(since(0, 30 * DAY), since(30 * DAY, 60 * DAY), "new pipeline vs prior 30d", money);
+  const leadsTrend = trend(newLeads.count ?? 0, prevLeads.count ?? 0, "vs prior week");
+  const conv = conversationStats((convos.data ?? []) as { contact_id: string; direction: string | null; created_at: string }[]);
+  const dueCount = dueToday.count ?? 0;
+  const overdueCount = overdueTasks.count ?? 0;
   const multi = multiPipeline(stages.data ?? []);
   const byStage = (stages.data ?? []).map((s) => {
     const ds = all.filter((d) => d.stage_id === s.id && d.status !== "lost");
@@ -49,10 +63,10 @@ export default async function Dashboard() {
       {focus && <TodaysFocus f={focus} />}
 
       <div className="grid kpis">
-        <div className="card kpi"><div className="label">Open pipeline</div><div className="value">{money(pipelineValue)}</div><div className="hint">{open.length} open deals</div></div>
-        <div className="card kpi"><div className="label">Won</div><div className="value">{money(won.reduce((s, d) => s + Number(d.value), 0))}</div><div className="hint">{won.length} deals closed</div></div>
-        <div className="card kpi"><div className="label">New leads</div><div className="value">{newLeads.count ?? 0}</div><div className="hint">Last 7 days</div></div>
-        <div className="card kpi"><div className="label">Win rate</div><div className="value">{closed ? Math.round((won.length / closed) * 100) : 0}%</div><div className="hint">{closed} decided deals</div></div>
+        <div className="card kpi"><div className="label">Open opportunities</div><div className="value">{money(pipelineValue)}</div><div className={`trend ${pipelineTrend.dir}`}>{pipelineTrend.text}</div><div className="hint">{open.length} open deals</div></div>
+        <div className="card kpi"><div className="label">New leads</div><div className="value">{newLeads.count ?? 0}</div><div className={`trend ${leadsTrend.dir}`}>{leadsTrend.text}</div><div className="hint">Last 7 days</div></div>
+        <Link href="/inbox" className="card kpi"><div className="label">Conversations</div><div className="value">{conv.total}</div>{conv.needReply ? <span className="pill today">{conv.needReply} need reply</span> : <span className="pill customer">All replied</span>}<div className="hint">{conv.oldestWaitingMs !== null ? `Oldest waiting ${waitLabel(conv.oldestWaitingMs)}` : "Last 7 days"}</div></Link>
+        <Link href="/tasks" className="card kpi"><div className="label">Tasks due today</div><div className="value">{dueCount}</div>{overdueCount ? <span className="pill overdue">{overdueCount} overdue</span> : <span className="pill customer">None overdue</span>}<div className="hint">{closed ? `${Math.round((won.length / closed) * 100)}% win rate · ${money(won.reduce((s, d) => s + Number(d.value), 0))} won` : "No decided deals yet"}</div></Link>
       </div>
 
       <div className="grid two">

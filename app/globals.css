@@ -82,6 +82,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .two { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
 .kpi .label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .kpi .value { font-size: 28px; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.kpi { display: block; color: inherit; }
+a.kpi:hover { box-shadow: 0 0 0 1px var(--aqua), var(--shadow); }
+.kpi .value { font-family: var(--font-display); font-weight: 500; font-size: 30px; }
+.kpi .trend { font-size: 12px; font-weight: 600; margin-top: 4px; color: var(--ok); }
+.kpi .trend.down { color: var(--danger); }
+.kpi .trend.flat { color: var(--muted); }
+.kpi .pill { margin-top: 6px; }
 .kpi .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
 /* Buttons & inputs */
