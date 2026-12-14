@@ -3,16 +3,17 @@ import { ago, fullName, getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ghlStatus } from "@/lib/ghl";
 import { ReplyForm } from "@/components/ReplyForm";
+import { cleanTerm, matchesOwner, matchesSearch, parseOwner } from "@/lib/filters";
 
 export const maxDuration = 60;
 
-type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null };
+type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; owner_id?: string | null };
 
-export default async function Inbox({ searchParams }: { searchParams: Promise<{ c?: string; g?: string; new?: string; q?: string }> }) {
+export default async function Inbox({ searchParams }: { searchParams: Promise<{ c?: string; g?: string; new?: string; q?: string; s?: string; own?: string }> }) {
   const sp = await searchParams;
   const ctx = await getContext();
   const sb = await supabaseServer();
-  const { data } = await sb.from("crm_activities").select("id, kind, direction, body, created_at, contact_id, crm_contacts(id, first_name, last_name, email, phone)")
+  const { data } = await sb.from("crm_activities").select("id, kind, direction, body, created_at, contact_id, crm_contacts(id, first_name, last_name, email, phone, owner_id)")
     .eq("location_id", ctx.current!.id).in("kind", ["sms", "email", "call"]).order("created_at", { ascending: false }).limit(400);
   const all = data ?? [];
   const threads = new Map<string, { contact: C; last: (typeof all)[number] }>();
@@ -20,7 +21,19 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
     const c = m.crm_contacts as unknown as C | null;
     if (c && !threads.has(c.id)) threads.set(c.id, { contact: c, last: m });
   }
-  const everyone = [...threads.values()];
+  const own = parseOwner(sp.own);
+  const search = cleanTerm(sp.s);
+  const everyone = [...threads.values()].filter((t) =>
+    matchesOwner(t.contact.owner_id, own, ctx.userId) &&
+    matchesSearch(search, [fullName(t.contact), t.contact.email, t.contact.phone, t.last.body]));
+  // Keep the other filters when switching one.
+  const href = (o: { g: string; c?: string; own?: string }) => {
+    const p = new URLSearchParams({ g: o.g });
+    if (o.c) p.set("c", o.c);
+    const w = o.own ?? own; if (w !== "all") p.set("own", w);
+    if (search) p.set("s", search);
+    return `/inbox?${p}`;
+  };
   // Groups by who spoke last. Quiet after three days means "no response yet".
   const QUIET = 3 * 86400_000;
   const groupOf = (t: (typeof everyone)[number]) =>
@@ -79,10 +92,21 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
         </div>
       )}
       {status && status.state !== "ready" && <div className="banner"><span><strong>Replies are off for this business.</strong> {status.detail}</span></div>}
-      {everyone.length > 0 && (
+      {(everyone.length > 0 || search || own !== "all") && (
+        <form action="/inbox" className="row" style={{ marginBottom: 12, flexWrap: "wrap" }} role="search">
+          <input type="hidden" name="g" value={g} />
+          <input name="s" defaultValue={search} className="input" placeholder="Search inbox" aria-label="Search inbox" style={{ flex: 1, minWidth: 200 }} />
+          <select name="own" defaultValue={own} className="select" aria-label="Assigned to" style={{ width: 170 }}>
+            <option value="all">Everyone</option><option value="mine">Assigned to me</option><option value="none">Unassigned</option>
+          </select>
+          <button className="btn btn-ghost">Filter</button>
+          {(search || own !== "all") && <Link href={`/inbox?g=${g}`} className="btn btn-ghost btn-sm">Clear</Link>}
+        </form>
+      )}
+      {(everyone.length > 0 || search || own !== "all") && (
         <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }} role="tablist" aria-label="Conversation groups">
           {tabs.map(([k, label]) => (
-            <Link key={k} href={`/inbox?g=${k}`} role="tab" aria-selected={g === k} className={`btn btn-sm ${g === k ? "btn-primary" : "btn-ghost"}`}>
+            <Link key={k} href={href({ g: k })} role="tab" aria-selected={g === k} className={`btn btn-sm ${g === k ? "btn-primary" : "btn-ghost"}`}>
               {label}{k !== "all" ? ` ${counts[k]}` : ""}
             </Link>
           ))}
@@ -92,7 +116,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
         <div className={`inbox ${sp.c ? "open" : "closed"}`}>
           <div className="card thread-list">
             {list.map((t) => (
-              <Link key={t.contact.id} href={`/inbox?g=${g}&c=${t.contact.id}`} className="thread" aria-current={t.contact.id === activeId}>
+              <Link key={t.contact.id} href={href({ g, c: t.contact.id })} className="thread" aria-current={t.contact.id === activeId}>
                 <span className="avatar">{fullName(t.contact).slice(0, 2).toUpperCase()}</span>
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <strong style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>{fullName(t.contact)}<span className="muted small" style={{ fontWeight: 400 }}>{ago(t.last.created_at)}</span></strong>
@@ -102,7 +126,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
             ))}
           </div>
           <div className="card convo">
-            <Link href={`/inbox?g=${g}`} className="btn btn-ghost btn-sm only-mobile" style={{ marginBottom: 10 }}>← All conversations</Link>
+            <Link href={href({ g })} className="btn btn-ghost btn-sm only-mobile" style={{ marginBottom: 10 }}>← All conversations</Link>
             {active && <h2><Link href={`/contacts/${active.contact.id}`}>{fullName(active.contact)}</Link></h2>}
             {active && !messages.length && <p className="muted">No messages yet. Write the first one below.</p>}
             <div className="messages">
