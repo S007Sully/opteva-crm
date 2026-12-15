@@ -2,10 +2,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getContext } from "./context";
-import { ghl } from "./ghl";
+import { ghl, ghlStatus } from "./ghl";
 import { deliver } from "./send";
 import { applyRules } from "./rules";
 import { syncPipelines } from "./pipeline";
+import { syncRecentMessages } from "./recentSync";
 import { supabaseServer } from "./supabase/server";
 
 /**
@@ -207,6 +208,29 @@ export async function syncPipeline(_: SyncState, _form: FormData): Promise<SyncS
   revalidatePath("/pipeline"); revalidatePath("/settings"); revalidatePath("/");
   const which = r.names.length === 1 ? `“${r.names[0]}”` : `${r.names.length} pipelines (${r.names.join(", ")})`;
   return { ok: `Synced ${which}: ${r.mapped} matched, ${r.created} added.` };
+}
+
+/** "Sync now": run the same catch-up the 10 minute cron runs, for the active business. */
+export async function syncNow(_: SyncState, _form: FormData): Promise<SyncState> {
+  const { ctx, loc } = await scope();
+  if (!ctx.canWrite) return { error: "Your access is read-only." };
+  const st = await ghlStatus(loc);
+  if (st.state !== "ready") return { error: st.detail };
+  try {
+    const r = await syncRecentMessages(loc);
+    revalidatePath("/settings"); revalidatePath("/inbox"); revalidatePath("/");
+    if ("note" in r && r.note) return { error: r.note };
+    return { ok: r.added || r.fixed ? `Checked ${r.threads} conversations: ${r.added} new message${r.added === 1 ? "" : "s"}${r.fixed ? `, ${r.fixed} corrected` : ""}.` : `Checked ${r.threads} conversations. Everything was already here.` };
+  } catch { return { error: "Sync failed. Try again in a minute." }; }
+}
+
+/** "Reconnect": re-read the stored GHL connection. The token itself is owned and renewed by the main opteva app. */
+export async function reconnect(_: SyncState, _form: FormData): Promise<SyncState> {
+  const { ctx, loc } = await scope();
+  if (!ctx.canWrite) return { error: "Your access is read-only." };
+  const st = await ghlStatus(loc);
+  revalidatePath("/settings");
+  return st.state === "ready" ? { ok: "Connected." } : { error: st.detail };
 }
 
 const cleanTag = (t: string) => t.replace(/[,\n\r]/g, " ").replace(/\s+/g, " ").trim().slice(0, 50);
