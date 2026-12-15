@@ -330,3 +330,25 @@ tbody tr:hover { background: #fafcfd; }
   .studio { grid-template-columns: minmax(0, 1fr); }
   .thero { gap: 14px; }
 }
+
+/* Tasks: List/Board toggle and list view */
+.ttoolbar { margin: 4px 0 14px; flex-wrap: wrap; }
+.ttoolbar .select { width: auto; min-width: 170px; height: 40px; }
+.tabs { display: flex; gap: 4px; background: #eef1f6; padding: 4px; border-radius: 10px; width: max-content; }
+.tab { padding: 8px 16px; border-radius: 7px; color: var(--muted); font-weight: 600; font-size: 13px; text-decoration: none; }
+.tab.selected { background: #fff; color: var(--navy); box-shadow: 0 1px 3px #182b6317; }
+.tab:focus-visible { outline: 3px solid #30c6cc65; outline-offset: 2px; }
+.tlist { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; align-items: start; }
+.sectionhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.sectionhead h2 { margin: 0; font-size: 17px; color: var(--navy); }
+.chip { display: inline-flex; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; background: #f1f4f8; color: #526078; }
+.chip.aqua { background: var(--aqua-soft); color: var(--teal); } .chip.gold { background: #fbf2e4; color: #986313; }
+.taskrow { display: flex; gap: 12px; align-items: center; padding: 13px 3px; border-bottom: 1px solid #edf0f3; }
+.taskrow .check { flex: none; cursor: pointer; background: #fff; }
+.taskrow .check:hover { border-color: var(--teal); }
+.tasktitle { font-weight: 600; color: #293852; overflow-wrap: anywhere; }
+.att-meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.taskdue { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.taskdue.overdue { color: var(--danger); }
+@media (max-width: 860px) { .tlist { grid-template-columns: 1fr; } }
+.toolbar { display: flex; gap: 10px; align-items: center; }

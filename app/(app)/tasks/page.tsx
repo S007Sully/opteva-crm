@@ -3,25 +3,31 @@ import { fullName, getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { createProject, createTask } from "@/lib/actions";
 import { TaskBoard, type BoardTask } from "@/components/TaskBoard";
+import { TaskList } from "@/components/TaskList";
+import { TasksToolbar } from "@/components/TasksToolbar";
+import { parseView, parseWho, tasksHref } from "@/lib/taskView";
 
 type Row = {
-  id: string; title: string; due_at: string | null; done: boolean; status: string; completed_at: string | null; project_id: string | null;
+  id: string; title: string; due_at: string | null; done: boolean; status: string; completed_at: string | null; project_id: string | null; assignee_id: string | null;
   crm_contacts: { id: string; first_name: string | null; last_name: string | null; email: string | null } | null;
 };
 
-export default async function Tasks({ searchParams }: { searchParams: Promise<{ p?: string }> }) {
+export default async function Tasks({ searchParams }: { searchParams: Promise<{ p?: string; view?: string; who?: string }> }) {
   const sp = await searchParams;
+  const view = parseView(sp.view);
+  const who = parseWho(sp.who);
   const ctx = await getContext();
   const sb = await supabaseServer();
   const loc = ctx.current!.id;
   const [{ data }, { data: projs }] = await Promise.all([
-    sb.from("crm_tasks").select("id, title, due_at, done, status, completed_at, project_id, crm_contacts(id, first_name, last_name, email)")
+    sb.from("crm_tasks").select("id, title, due_at, done, status, completed_at, project_id, assignee_id, crm_contacts(id, first_name, last_name, email)")
       .eq("location_id", loc).order("done").order("due_at", { nullsFirst: false }).limit(400),
     sb.from("crm_projects").select("id, name, color").eq("location_id", loc).order("created_at"),
   ]);
   const projects = projs ?? [];
   const active = projects.find((p) => p.id === sp.p) ?? null;
-  const all = ((data ?? []) as unknown as Row[]).filter((t) => !active || t.project_id === active.id);
+  const all = ((data ?? []) as unknown as Row[]).filter((t) => !active || t.project_id === active.id)
+    .filter((t) => who !== "me" || t.assignee_id === ctx.userId);
 
   const start = new Date(); start.setHours(0, 0, 0, 0);
   const end = new Date(start.getTime() + 86400e3);
@@ -44,7 +50,7 @@ export default async function Tasks({ searchParams }: { searchParams: Promise<{ 
     const p = projects.find((x) => x.id === t.project_id);
     const d = t.due_at ? new Date(t.due_at) : null;
     return {
-      id: t.id, title: t.title, status: t.done ? "done" : t.status === "doing" ? "doing" : "todo",
+      id: t.id, title: t.title, dueAt: t.due_at, status: t.done ? "done" : t.status === "doing" ? "doing" : "todo",
       due: t.due_at ? fmt(t.due_at) : null, urgency: !d ? "none" : d < start ? "overdue" : d < end ? "today" : "later",
       contact: t.crm_contacts ? { id: t.crm_contacts.id, name: fullName(t.crm_contacts) } : null,
       project: p ? { name: p.name, color: p.color } : null,
@@ -53,7 +59,9 @@ export default async function Tasks({ searchParams }: { searchParams: Promise<{ 
 
   return (
     <>
-      <div className="head"><div><h1>Tasks</h1><p>Drag a card to the right as you work. That is it.</p></div></div>
+      <div className="head"><div><h1>Tasks</h1><p>{view === "list" ? "Small steps, handled on time." : "Drag a card to the right as you work. That is it."}</p></div></div>
+
+      <TasksToolbar p={active?.id} view={view} who={who} />
 
       <div className="card thero">
         <div className="tring" style={{ background: `conic-gradient(var(--aqua) 0 ${pct}%, #e6ecf1 ${pct}% 100%)` }} aria-hidden="true"><span>{goal ? `${doneToday}/${goal}` : "✓"}</span></div>
@@ -66,9 +74,9 @@ export default async function Tasks({ searchParams }: { searchParams: Promise<{ 
       </div>
 
       <div className="tprojects" role="tablist" aria-label="Projects">
-        <Link href="/tasks" role="tab" aria-selected={!active} className={`tchip ${!active ? "on" : ""}`}>Everything</Link>
+        <Link href={tasksHref({ view, who }, { p: null })} role="tab" aria-selected={!active} className={`tchip ${!active ? "on" : ""}`}>Everything</Link>
         {projects.map((p) => (
-          <Link key={p.id} href={`/tasks?p=${p.id}`} role="tab" aria-selected={active?.id === p.id} className={`tchip ${active?.id === p.id ? "on" : ""}`}><i style={{ background: p.color }} />{p.name}</Link>
+          <Link key={p.id} href={tasksHref({ view, who }, { p: p.id })} role="tab" aria-selected={active?.id === p.id} className={`tchip ${active?.id === p.id ? "on" : ""}`}><i style={{ background: p.color }} />{p.name}</Link>
         ))}
         {ctx.canWrite && (
           <details className="tnew">
@@ -95,7 +103,9 @@ export default async function Tasks({ searchParams }: { searchParams: Promise<{ 
         </form>
       )}
 
-      <TaskBoard tasks={tasks} canWrite={ctx.canWrite} showProject={!active} />
+      {view === "list"
+        ? <TaskList tasks={tasks} canWrite={ctx.canWrite} showProject={!active} />
+        : <TaskBoard tasks={tasks} canWrite={ctx.canWrite} showProject={!active} />}
     </>
   );
 }
