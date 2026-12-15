@@ -5,7 +5,7 @@ import { moveTask } from "@/lib/actions";
 
 type Status = "todo" | "doing" | "done";
 export type BoardTask = {
-  id: string; title: string; status: Status; due: string | null; urgency: "overdue" | "today" | "later" | "none";
+  id: string; title: string; dueAt: string | null; status: Status; due: string | null; urgency: "overdue" | "today" | "later" | "none";
   contact: { id: string; name: string } | null; project: { name: string; color: string } | null;
 };
 
