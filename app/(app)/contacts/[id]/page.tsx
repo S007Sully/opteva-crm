@@ -9,6 +9,9 @@ import { kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
 import { AiBrief } from "@/components/AiBrief";
 import { CustomFields } from "@/components/CustomFields";
+import { LogActivity } from "@/components/LogActivity";
+import { IconPhone } from "@/components/Icons";
+import { sequenceItems, telHref, type SendRow } from "@/lib/contactView";
 import type { FieldDef } from "@/lib/fields";
 
 export const maxDuration = 60;
@@ -17,18 +20,21 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
   const { id } = await params;
   const ctx = await getContext();
   const sb = await supabaseServer();
-  const [{ data: c }, acts, deals, tasks, stages, defs] = await Promise.all([
+  const [{ data: c }, acts, deals, tasks, stages, defs, sends] = await Promise.all([
     sb.from("crm_contacts").select("*").eq("id", id).maybeSingle(),
     sb.from("crm_activities").select("id, kind, direction, body, created_at").eq("contact_id", id).order("created_at", { ascending: false }).limit(50),
     sb.from("crm_deals").select("id, title, value, status, crm_stages(name, pipeline_name)").eq("contact_id", id).order("created_at", { ascending: false }),
     sb.from("crm_tasks").select("id, title, due_at, done").eq("contact_id", id).order("done").order("due_at"),
     sb.from("crm_stages").select("id, name, ghl_pipeline_id, pipeline_name").eq("location_id", ctx.current!.id).order("pipeline_position").order("position"),
     sb.from("crm_field_defs").select("id, key, label, type, options").eq("location_id", ctx.current!.id).order("position"),
+    sb.from("crm_campaign_sends").select("status, sent_at, campaign:crm_campaigns(name, channel, status)").eq("contact_id", id).limit(20),
   ]);
   if (!c) notFound();
   const suggestions = ctx.canWrite ? await knownTags() : [];
   const multi = multiPipeline(stages.data ?? []);
   const path = `/contacts/${id}`;
+  const tel = telHref(c.phone);
+  const sequences = sequenceItems((sends.data ?? []) as unknown as SendRow[]);
 
   return (
     <>
@@ -40,6 +46,8 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
           {(c.sms_opt_out || c.email_opt_out) && <p><span className="pill overdue">{c.sms_opt_out && c.email_opt_out ? "Opted out of texts and emails" : c.sms_opt_out ? "Opted out of texts (replied STOP)" : "Opted out of emails"}</span></p>}
         </div>
         <div className="row">
+          {tel ? <a href={tel} className="btn btn-primary btn-sm"><span className="btn-ico"><IconPhone /></span>Call</a>
+            : <button className="btn btn-ghost btn-sm" disabled title="No phone number on this contact"><span className="btn-ico"><IconPhone /></span>Call</button>}
           {ctx.canWrite ? ["lead", "active", "customer", "lost"].map((s) => (
             <form key={s} action={setContactStatus.bind(null, id, s)}>
               <button className={`btn btn-sm ${c.status === s ? "btn-primary" : "btn-ghost"}`} aria-pressed={c.status === s} style={{ textTransform: "capitalize" }}>{s}</button>
@@ -50,7 +58,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
 
       <div className="grid two">
         <div className="card">
-          <h2>Timeline</h2>
+          <div className="sectionhead tl-head"><h2>Timeline</h2>{ctx.canWrite && <LogActivity contactId={id} />}</div>
           <form action={addNote.bind(null, id)} style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 8 }}>
             <label htmlFor="note" className="small muted" style={{ fontWeight: 600 }}>Add a note</label>
             <textarea id="note" name="body" className="textarea" placeholder="What happened? What’s next?" required />
@@ -75,6 +83,19 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
         <div className="grid" style={{ alignContent: "start" }}>
           <AiBrief contactId={id} />
           <CustomFields contactId={id} defs={(defs.data ?? []) as FieldDef[]} values={(c.custom ?? {}) as Record<string, string | number>} canWrite={ctx.canWrite} />
+          <div className="card">
+            <h2>Sequence</h2>
+            <div className="list">
+              {sequences.map((q, i) => (
+                <div className="list-item" key={i}>
+                  <div className="body"><strong>{q.name}</strong><p style={{ textTransform: "uppercase", fontSize: 11 }}>{q.channel}{q.at ? ` · ${ago(q.at)}` : ""}</p></div>
+                  <span className={`pill ${q.state === "completed" ? "customer" : q.state === "failed" ? "overdue" : q.state === "stopped" ? "lead" : "active"}`}>{q.label}</span>
+                </div>
+              ))}
+              {!sequences.length && <p className="muted small" style={{ margin: 0 }}>Not in a sequence. Campaigns this contact is queued for or has received show here.</p>}
+            </div>
+          </div>
+
           <div className="card">
             <h2>Deals</h2>
             <div className="list">
