@@ -8,6 +8,7 @@ import { applyRules } from "./rules";
 import { syncPipelines } from "./pipeline";
 import { syncRecentMessages } from "./recentSync";
 import { supabaseServer } from "./supabase/server";
+import { parseLog } from "./contactView";
 
 /**
  * Every write lands in the CRM first-class and is pushed to GHL when the location
@@ -72,6 +73,20 @@ export async function addNote(contactId: string, form: FormData) {
     if (c?.ghl_contact_id) await ghl(loc, "POST", `/contacts/${c.ghl_contact_id}/notes`, { body });
   }
   revalidatePath(`/contacts/${contactId}`);
+}
+
+export type LogState = null | { error?: string; ok?: boolean };
+
+/** Record a call, text, email or note that happened outside the CRM. CRM only: nothing is sent or pushed to GHL. */
+export async function logActivity(contactId: string, _: LogState, form: FormData): Promise<LogState> {
+  const { sb, base, ctx } = await scope();
+  if (!ctx.canWrite) return { error: "Your access is read-only." };
+  const p = parseLog(form.get("kind"), form.get("direction"), form.get("body"));
+  if ("error" in p) return p;
+  const { error } = await sb.from("crm_activities").insert({ ...base, contact_id: contactId, kind: p.kind, direction: p.direction, body: p.body, author_id: ctx.userId });
+  if (error) return { error: "Could not save that. Try again." };
+  revalidatePath(`/contacts/${contactId}`);
+  return { ok: true };
 }
 
 export async function createDeal(form: FormData) {
