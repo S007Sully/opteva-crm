@@ -13,3 +13,4 @@ export const IconSpark = () => <svg {...p}><path d="M12 3l1.9 5.1L19 10l-5.1 1.9
 export const IconChart = () => <svg {...p}><path d="M4 20V10" /><path d="M10 20V4" /><path d="M16 20v-7" /><path d="M22 20H2" /></svg>;
 export const IconPen = () => <svg {...p}><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></svg>;
 export const kindIcon = (k: string) => k === "sms" ? <IconChat /> : k === "email" ? <IconMail /> : k === "call" ? <IconPhone /> : k === "stage_change" ? <IconArrow /> : <IconNote />;
+export const IconList = () => <svg {...p}><path d="M8 6h13M8 12h13M8 18h13" /><circle cx="3.5" cy="6" r="1" /><circle cx="3.5" cy="12" r="1" /><circle cx="3.5" cy="18" r="1" /></svg>;
