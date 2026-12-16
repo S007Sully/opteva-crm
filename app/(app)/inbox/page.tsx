@@ -10,7 +10,7 @@ export const maxDuration = 60;
 
 type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; owner_id?: string | null };
 
-export default async function Inbox({ searchParams }: { searchParams: Promise<{ c?: string; g?: string; new?: string; q?: string; s?: string; own?: string }> }) {
+export default async function Inbox({ searchParams }: { searchParams: Promise<{ c?: string; g?: string; new?: string; ch?: string; q?: string; s?: string; own?: string }> }) {
   const sp = await searchParams;
   const ctx = await getContext();
   const sb = await supabaseServer();
@@ -142,7 +142,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
               ))}
             </div>
             {active && status?.state === "ready" && (
-              <ReplyForm key={active.contact.id} defaultSubject={replySubject(lastEmailSubject)} contactId={active.contact.id} defaultChannel={active.last?.kind === "email" || (!active.last && !active.contact.phone) ? "email" : "sms"} hasPhone={!!active.contact.phone} hasEmail={!!active.contact.email} />
+              <ReplyForm key={active.contact.id} defaultSubject={replySubject(lastEmailSubject)} contactId={active.contact.id} defaultChannel={sp.ch === "email" || sp.ch === "sms" ? sp.ch : active.last?.kind === "email" || (!active.last && !active.contact.phone) ? "email" : "sms"} hasPhone={!!active.contact.phone} hasEmail={!!active.contact.email} />
             )}
           </div>
         </div>
