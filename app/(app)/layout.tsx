@@ -3,11 +3,15 @@ import { Nav } from "@/components/Nav";
 import { Wordmark } from "@/components/Wordmark";
 import { LocationSwitcher } from "@/components/LocationSwitcher";
 import { AskAi } from "@/components/AskAi";
+import { NewLeadAlert } from "@/components/NewLeadAlert";
+import { loadNewLeads } from "@/lib/newLeads";
+import { supabaseServer } from "@/lib/supabase/server";
 import { LiveSync } from "@/components/LiveSync";
 import { signOut } from "../login/actions";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const ctx = await getContext();
+  const leads = ctx.current && ctx.canWrite ? await loadNewLeads(await supabaseServer(), ctx.current.id).catch(() => []) : [];
   return (
     <div className="shell">
       <aside className="side">
@@ -22,6 +26,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         </div>
       </aside>
       <main className="main">
+        {leads.length > 0 && <NewLeadAlert leads={leads} />}
         {ctx.current ? children : (
           <div className="card empty"><strong>No business is linked to your account yet.</strong>Ask your opteva admin to add you to a location.</div>
         )}
