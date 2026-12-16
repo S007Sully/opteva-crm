@@ -376,3 +376,4 @@ a.btn { text-decoration: none; }
 
 .msg .subj{display:block;margin-bottom:4px}
 .msg .mailtext{white-space:pre-wrap}
+a.tag.on{background:var(--navy);color:#fff}
