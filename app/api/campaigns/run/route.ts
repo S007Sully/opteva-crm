@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { runDueCampaigns } from "@/lib/campaignWorker";
+import { runDueSequences } from "@/lib/sequenceWorker";
 
 // Vercel Cron calls this every minute with "Authorization: Bearer <CRON_SECRET>".
 export const maxDuration = 60;
@@ -16,6 +17,11 @@ function authorised(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   if (!authorised(req)) return NextResponse.json({ error: "unauthorised" }, { status: 401 });
-  try { return NextResponse.json({ ok: true, campaigns: await runDueCampaigns() }); }
+  try {
+    const campaigns = await runDueCampaigns();
+    // A sequences problem (for example the table is not created yet) must never stop campaigns.
+    const sequences = await runDueSequences().catch(() => ({ error: "sequences failed" }));
+    return NextResponse.json({ ok: true, campaigns, sequences });
+  }
   catch { return NextResponse.json({ ok: false, error: "worker failed" }, { status: 500 }); }
 }
