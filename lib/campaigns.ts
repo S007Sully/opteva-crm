@@ -5,6 +5,7 @@ import { z } from "zod";
 import { fullName, getContext } from "./context";
 import { ghlStatus } from "./ghl";
 import { sendPending, settle, tally } from "./send";
+import { applySafety, type RecentSend } from "./campaignSafety";
 import { supabaseServer } from "./supabase/server";
 
 /**
@@ -34,6 +35,17 @@ function matching(sb: SupabaseClient, loc: string, a: AudienceInput, columns: st
 const reachable = <T extends { not: (c: string, o: string, v: null) => T; eq: (c: string, v: boolean) => T }>(q: T, channel: "sms" | "email") =>
   q.not("ghl_contact_id", "is", null).not(channel === "sms" ? "phone" : "email", "is", null).eq(channel === "sms" ? "sms_opt_out" : "email_opt_out", false);
 
+/** Campaign sends from the last 3 days that count toward the daily cap and the "already messaged" rule. */
+async function recentSends(sb: SupabaseClient, loc: string): Promise<RecentSend[]> {
+  const since = new Date(Date.now() - 3 * 86400_000).toISOString();
+  const { data } = await sb.from("crm_campaign_sends").select("contact_id, crm_campaigns!inner(channel, created_at, status)")
+    .eq("location_id", loc).in("status", ["sent", "sending", "pending"]).gte("crm_campaigns.created_at", since).limit(5000);
+  return ((data ?? []) as unknown as { contact_id: string; crm_campaigns: { channel: string; created_at: string; status: string } | { channel: string; created_at: string; status: string }[] }[])
+    .map((r) => ({ contact_id: r.contact_id, c: Array.isArray(r.crm_campaigns) ? r.crm_campaigns[0] : r.crm_campaigns }))
+    .filter((r) => r.c && r.c.status !== "stopped")
+    .map((r) => ({ contact_id: r.contact_id, channel: r.c.channel, campaign_created_at: r.c.created_at }));
+}
+
 export type ContactHit = { id: string; name: string; hasPhone: boolean; hasEmail: boolean; linked: boolean };
 
 export async function searchContacts(query: string): Promise<ContactHit[]> {
@@ -47,20 +59,22 @@ export async function searchContacts(query: string): Promise<ContactHit[]> {
   return (data ?? []).map((c) => ({ id: c.id, name: fullName(c), hasPhone: !!c.phone, hasEmail: !!c.email, linked: !!c.ghl_contact_id }));
 }
 
-export type AudiencePreview = { matching: number; reachable: number; capped: boolean; sample: string[] } | { error: string };
+export type AudiencePreview = { matching: number; reachable: number; capped: boolean; suppressed: number; dailyLeft: number; sample: string[] } | { error: string };
 
 export async function audiencePreview(audience: AudienceInput, channel: "sms" | "email"): Promise<AudiencePreview> {
   const t = await team();
   const a = Audience.safeParse(audience); const ch = Channel.safeParse(channel);
   if (!t || !a.success || !ch.success) return { error: "Your access is read-only." };
-  const [all, can, sample] = await Promise.all([
+  const [all, can, sample, recent] = await Promise.all([
     matching(t.sb, t.loc, a.data, "id", true),
-    reachable(matching(t.sb, t.loc, a.data, "id", true), ch.data),
+    reachable(matching(t.sb, t.loc, a.data, "id", false), ch.data).order("created_at").limit(MAX_RECIPIENTS),
     reachable(matching(t.sb, t.loc, a.data, "first_name, last_name, email", false), ch.data).limit(5),
+    recentSends(t.sb, t.loc),
   ]);
   if (all.error || can.error) return { error: "Could not count that audience." };
-  const n = can.count ?? 0;
-  return { matching: all.count ?? 0, reachable: Math.min(n, MAX_RECIPIENTS), capped: n > MAX_RECIPIENTS, sample: ((sample.data ?? []) as unknown as Parameters<typeof fullName>[0][]).map(fullName) };
+  const ids = ((can.data ?? []) as unknown as { id: string }[]).map((r) => r.id);
+  const safe = applySafety(ids, recent, ch.data);
+  return { matching: all.count ?? 0, reachable: safe.recipients.length, capped: ids.length >= MAX_RECIPIENTS || safe.cappedByDaily, suppressed: safe.suppressed, dailyLeft: safe.capLeft, sample: ((sample.data ?? []) as unknown as Parameters<typeof fullName>[0][]).map(fullName) };
 }
 
 const NewCampaign = z.object({
@@ -82,8 +96,9 @@ export async function createCampaign(input: z.infer<typeof NewCampaign>): Promis
   const status = await ghlStatus(t.loc);
   if (status.state !== "ready") return { error: `Not sent. ${status.detail}` };
   const { data: ids, error } = await reachable(matching(t.sb, t.loc, c.audience, "id", false), c.channel).order("created_at").limit(MAX_RECIPIENTS);
-  const recipients = ((ids ?? []) as unknown as { id: string }[]).map((r) => r.id);
-  if (error || !recipients.length) return { error: "Nobody in that audience can receive this." };
+  const safe = applySafety(((ids ?? []) as unknown as { id: string }[]).map((r) => r.id), await recentSends(t.sb, t.loc), c.channel);
+  const recipients = safe.recipients;
+  if (error || !recipients.length) return { error: safe.capLeft === 0 ? `Daily send limit reached (${safe.cap} in 24 hours). Try again later.` : safe.suppressed ? "Everyone in that audience already got a campaign from you in the last 3 days." : "Nobody in that audience can receive this." };
   // The person confirmed a specific number. If the audience moved since, make them look again.
   if (recipients.length !== c.expected) return { error: `The audience changed to ${recipients.length} contacts. Check it and confirm again.` };
   let when: string | null = null;
