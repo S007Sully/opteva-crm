@@ -2,6 +2,7 @@
  * Turning a GHL conversation message into a CRM activity.
  * Shared by the webhook, the import and the background sync, so all three agree.
  */
+import { joinEmail } from "./email";
 type Msg = Record<string, any>;
 
 export const plainText = (v: unknown) =>
@@ -27,6 +28,10 @@ export function mapMessage(msg: Msg): { kind: "sms" | "email" | "call"; directio
     const dom = senderDomain(msg);
     if (dom && OWN_DOMAINS().some((d) => dom === d || dom.endsWith("." + d))) direction = "outbound";
   }
-  const body = plainText(msg.body) || (kind === "call" ? `Call ${msg.status ?? ""}`.trim() : kind === "email" ? plainText(msg.subject ?? msg.meta?.email?.subject) || "Email" : "");
+  if (kind === "email") {
+    const subject = plainText(msg.subject ?? msg.meta?.email?.subject).slice(0, 200);
+    return { kind, direction, body: joinEmail(subject, plainText(msg.body) || (subject ? "" : "Email")) };
+  }
+  const body = plainText(msg.body) || (kind === "call" ? `Call ${msg.status ?? ""}`.trim() : "");
   return { kind, direction, body };
 }

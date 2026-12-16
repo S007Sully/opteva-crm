@@ -3,6 +3,7 @@ import { ago, fullName, getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ghlStatus } from "@/lib/ghl";
 import { ReplyForm } from "@/components/ReplyForm";
+import { previewOf, replySubject, splitEmail } from "@/lib/email";
 import { cleanTerm, matchesOwner, matchesSearch, parseOwner } from "@/lib/filters";
 
 export const maxDuration = 60;
@@ -59,6 +60,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
     found = ((await fq).data ?? []) as C[];
   }
   const messages = all.filter((m) => m.contact_id === activeId).reverse();
+  const lastEmailSubject = [...messages].reverse().filter((m) => m.kind === "email").map((m) => splitEmail(m.body).subject).find(Boolean) ?? null;
   const status = ctx.canWrite ? await ghlStatus(ctx.current!.id) : null;
 
   return (
@@ -120,7 +122,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
                 <span className="avatar">{fullName(t.contact).slice(0, 2).toUpperCase()}</span>
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <strong style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>{fullName(t.contact)}<span className="muted small" style={{ fontWeight: 400 }}>{ago(t.last.created_at)}</span></strong>
-                  <span className="preview" style={{ display: "block" }}>{t.last.body}</span>
+                  <span className="preview" style={{ display: "block" }}>{t.last.kind === "email" ? "✉ " : ""}{previewOf(t.last.kind, t.last.body)}</span>
                 </span>
               </Link>
             ))}
@@ -132,13 +134,15 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
             <div className="messages">
               {messages.map((m) => (
                 <div key={m.id} className={`msg ${m.direction === "outbound" ? "out" : ""}`}>
-                  {m.body}
+                  {m.kind === "email" ? (() => { const e = splitEmail(m.body); return (<>
+                    {e.subject && <strong className="subj">{e.subject}</strong>}
+                    <span className="mailtext">{e.text}</span></>); })() : m.body}
                   <span className="when">{m.kind.toUpperCase()} · {ago(m.created_at)}</span>
                 </div>
               ))}
             </div>
             {active && status?.state === "ready" && (
-              <ReplyForm key={active.contact.id} contactId={active.contact.id} defaultChannel={active.last?.kind === "email" || (!active.last && !active.contact.phone) ? "email" : "sms"} hasPhone={!!active.contact.phone} hasEmail={!!active.contact.email} />
+              <ReplyForm key={active.contact.id} defaultSubject={replySubject(lastEmailSubject)} contactId={active.contact.id} defaultChannel={active.last?.kind === "email" || (!active.last && !active.contact.phone) ? "email" : "sms"} hasPhone={!!active.contact.phone} hasEmail={!!active.contact.email} />
             )}
           </div>
         </div>
