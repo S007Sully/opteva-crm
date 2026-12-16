@@ -18,6 +18,10 @@ export const guessIcp = (company?: string | null, title?: string | null): Icp =>
 
 /** Minimal CSV reader: quoted fields, doubled quotes, CRLF, and a leading byte order mark. */
 export function parseCsv(text: string): string[][] {
+  // Excel in many locales saves with ";" (or tabs). Pick whichever the header line uses most.
+  const head = text.replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0] ?? "";
+  const count = (ch: string) => head.split(ch).length - 1;
+  const sep = count(";") > count(",") && count(";") >= count("\t") ? ";" : count("\t") > count(",") ? "\t" : ",";
   const rows: string[][] = []; let row: string[] = []; let cell = ""; let q = false;
   const src = text.replace(/^﻿/, "");
   for (let i = 0; i < src.length; i++) {
@@ -25,7 +29,7 @@ export function parseCsv(text: string): string[][] {
     if (q) {
       if (c === '"') { if (src[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c;
     } else if (c === '"') q = true;
-    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === sep) { row.push(cell); cell = ""; }
     else if (c === "\n" || c === "\r") { if (c === "\r" && src[i + 1] === "\n") i++; row.push(cell); cell = ""; if (row.some((x) => x.trim())) rows.push(row); row = []; }
     else cell += c;
   }
@@ -61,7 +65,7 @@ export function readLeads(rows: string[][]): { leads: Lead[]; skipped: { noConta
     let first = get(r, "first"), last = get(r, "last");
     const full = get(r, "name");
     if (!first && !last && full) { const [f, ...rest] = full.split(/\s+/); first = f; last = rest.join(" ") || null; }
-    let email = get(r, "email")?.toLowerCase() ?? null;
+    let email = get(r, "email")?.toLowerCase().replace(/^mailto:/, "").replace(/^<(.*)>$/, "$1").trim() ?? null;
     if (email && !emailOk(email)) { skipped.badEmail++; email = null; }
     const phone = get(r, "phone");
     if (!email && !(phone && digits(phone).length >= 7)) { skipped.noContact++; continue; }

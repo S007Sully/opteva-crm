@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
-const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+/** Compares bytes, not characters: a non-ASCII value of the same length would otherwise make timingSafeEqual throw (a 500 instead of a 401). */
+const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
 /**
  * Checks the GHL webhook shared secret. Preferred: `x-webhook-secret` header or `Authorization: Bearer`.
