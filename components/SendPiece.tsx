@@ -173,7 +173,7 @@ export function SendPiece({ piece, kind, title, tags, ghl, onClose }: {
           <div className="notice" role="status">
             {!preview ? "Counting the audience…" : "error" in preview ? preview.error
               : preview.reachable === 0 ? `Nobody here can receive this. ${preview.matching} match, but none are linked to GHL with ${channel === "sms" ? "a phone number" : "an email address"}.`
-              : `${preview.reachable} of ${preview.matching} matching contacts can receive this${preview.capped ? " (campaigns are capped at 500 per send)" : ""}. Includes ${preview.sample.join(", ")}${preview.reachable > preview.sample.length ? " and others" : ""}.`}
+              : `${preview.reachable} of ${preview.matching} matching contacts can receive this${preview.capped ? " (capped by the 500 per send and daily limits)" : ""}. ${preview.suppressed ? ` ${preview.suppressed} left out: already messaged by a campaign in the last 3 days.` : ""} Includes ${preview.sample.join(", ")}${preview.reachable > preview.sample.length ? " and others" : ""}.`}
           </div>
           <span className="small muted">Use {"{{first_name}}"} in the message to greet each person by name. People who replied STOP are left out automatically. GHL also applies its own do-not-contact rules; those show as failed.</span>
           {progress && <ProgressLine p={progress} />}
