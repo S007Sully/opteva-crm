@@ -3,14 +3,14 @@ import { useActionState, useEffect, useState, useTransition } from "react";
 import { sendMessage, type SendState } from "@/lib/actions";
 import { aiDraft } from "@/lib/ai";
 
-export function ReplyForm({ contactId, defaultChannel, hasPhone, hasEmail }: { contactId: string; defaultChannel: "sms" | "email"; hasPhone: boolean; hasEmail: boolean }) {
+export function ReplyForm({ defaultSubject = "", contactId, defaultChannel, hasPhone, hasEmail }: { defaultSubject?: string; contactId: string; defaultChannel: "sms" | "email"; hasPhone: boolean; hasEmail: boolean }) {
   const [state, action, pending] = useActionState<SendState, FormData>(sendMessage.bind(null, contactId), null);
   const [channel, setChannel] = useState<"sms" | "email">(defaultChannel === "email" && hasEmail ? "email" : hasPhone ? "sms" : "email");
-  const [subject, setSubject] = useState("");
+  const [subject, setSubject] = useState(defaultSubject);
   const [body, setBody] = useState("");
   const [aiError, setAiError] = useState<string | null>(null);
   const [drafting, startDraft] = useTransition();
-  useEffect(() => { if (state?.sent) { setBody(""); setSubject(""); } }, [state]);
+  useEffect(() => { if (state?.sent) { setBody(""); setSubject(defaultSubject); } }, [state]);
 
   const draft = () => startDraft(async () => {
     setAiError(null);

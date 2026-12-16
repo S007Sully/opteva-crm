@@ -373,3 +373,6 @@ a.btn { text-decoration: none; }
 
 .live{display:inline-flex;align-items:center;gap:6px;font-size:12px;opacity:.8;margin:0 0 6px}
 .live i{width:8px;height:8px;border-radius:50%;display:inline-block}
+
+.msg .subj{display:block;margin-bottom:4px}
+.msg .mailtext{white-space:pre-wrap}
