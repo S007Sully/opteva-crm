@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SavedViews } from "@/components/SavedViews";
 import { ago, fullName, getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ImportLeads } from "@/components/ImportLeads";
@@ -38,6 +39,7 @@ export default async function Lists({ searchParams }: { searchParams: Promise<{ 
         {ctx.canWrite && <Link href={sp.new ? href({}) : `${href({})}${href({}).includes("?") ? "&" : "?"}new=1`} className="btn btn-primary">{sp.new ? "Close" : "Import leads"}</Link>}
       </div>
       {sp.new && ctx.canWrite && <ImportLeads />}
+      <SavedViews path="/lists" />
       <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }} role="tablist" aria-label="ICP">
         {TABS.map(([k, label]) => <Link key={k} href={href({ icp: k })} role="tab" aria-selected={icp === k} className={`btn btn-sm ${icp === k ? "btn-primary" : "btn-ghost"}`}>{label} {counts[k]}</Link>)}
       </div>
