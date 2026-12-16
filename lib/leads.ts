@@ -4,7 +4,7 @@ import { getContext } from "./context";
 import { ghl } from "./ghl";
 import { insertContact } from "./actions";
 import { supabaseServer } from "./supabase/server";
-import { MAX_IMPORT, listTag, mergeTags, parseCsv, readLeads, tagsFor, type Icp } from "./leadImport";
+import { MAX_IMPORT, listTag, mergeTags, parseCsv, phoneKey, readLeads, tagsFor, unclosedQuote, type Icp } from "./leadImport";
 
 export type ImportState = null | { error?: string; ok?: string };
 
@@ -21,6 +21,7 @@ export async function importLeads(_: ImportState, form: FormData): Promise<Impor
   if (!text.trim()) return { error: "Choose a CSV file or paste the rows." };
   if (text.length > 2_000_000) return { error: "That file is too big. Split it into files of 300 leads." };
 
+  if (unclosedQuote(text)) return { error: "This file has a quote that never closes, so rows after it would be lost. Fix that line and try again." };
   const parsed = readLeads(parseCsv(text));
   if (parsed.unmapped) return { error: "I could not find an Email or Phone column. Export from Apollo with the first row as headers." };
   if (!parsed.leads.length) return { error: "No usable rows. Each row needs a valid email or phone number." };
@@ -28,17 +29,30 @@ export async function importLeads(_: ImportState, form: FormData): Promise<Impor
 
   const sb = await supabaseServer();
   const loc = ctx.current.id;
+  type Have = { id: string; tags: string[]; ghl_contact_id: string | null };
+  const byEmail = new Map<string, Have>(); const byPhone = new Map<string, Have>();
+  const keep = (c: { id: string; email: string | null; phone: string | null; tags: string[] | null; ghl_contact_id: string | null }) => {
+    const h = { id: c.id, tags: c.tags ?? [], ghl_contact_id: c.ghl_contact_id };
+    if (c.email) byEmail.set(c.email.toLowerCase(), h);
+    const k = phoneKey(c.phone); if (k) byPhone.set(k, h);
+  };
+  // Stored emails can be mixed case, so match case-insensitively (ilike), then confirm the exact address.
   const emails = parsed.leads.map((l) => l.email).filter((e): e is string => !!e);
-  const existing = new Map<string, { id: string; tags: string[]; ghl_contact_id: string | null }>();
-  for (let i = 0; i < emails.length; i += 100) {
-    const { data } = await sb.from("crm_contacts").select("id, email, tags, ghl_contact_id").eq("location_id", loc).in("email", emails.slice(i, i + 100));
-    for (const c of data ?? []) existing.set(String(c.email).toLowerCase(), { id: c.id, tags: c.tags ?? [], ghl_contact_id: c.ghl_contact_id });
+  for (let i = 0; i < emails.length; i += 40) {
+    const group = emails.slice(i, i + 40);
+    const { data } = await sb.from("crm_contacts").select("id, email, phone, tags, ghl_contact_id").eq("location_id", loc).or(group.map((e) => `email.ilike.${e.replace(/[,()*\\%]/g, "")}`).join(","));
+    for (const c of data ?? []) if (c.email && group.includes(c.email.toLowerCase())) keep(c);
+  }
+  // Phone-only leads, and leads whose phone is already on a contact with a different email: compare normalized numbers.
+  if (parsed.leads.some((l) => phoneKey(l.phone))) {
+    const { data } = await sb.from("crm_contacts").select("id, email, phone, tags, ghl_contact_id").eq("location_id", loc).not("phone", "is", null).limit(10000);
+    for (const c of data ?? []) { const k = phoneKey(c.phone); if (k && !byPhone.has(k)) byPhone.set(k, { id: c.id, tags: c.tags ?? [], ghl_contact_id: c.ghl_contact_id }); }
   }
 
   let created = 0, tagged = 0, failed = 0;
   const work = async (lead: (typeof parsed.leads)[number]) => {
     const add = tagsFor(lead, list, icp);
-    const have = lead.email ? existing.get(lead.email) : undefined;
+    const have = (lead.email ? byEmail.get(lead.email) : undefined) ?? (phoneKey(lead.phone) ? byPhone.get(phoneKey(lead.phone)!) : undefined);
     if (have) {
       const next = mergeTags(have.tags, add);
       const { error } = await sb.from("crm_contacts").update({ tags: next }).eq("id", have.id).eq("location_id", loc);

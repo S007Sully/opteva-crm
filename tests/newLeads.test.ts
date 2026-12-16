@@ -18,3 +18,11 @@ describe("needsResponse", () => {
   });
 });
 describe("waited", () => { it("formats", () => { expect([0, 5, 90, 1500].map(waited)).toEqual(["just now", "5m", "1h", "1d"]); }); });
+
+describe("stub contacts", () => {
+  it("ignores bare webhook stubs with no name, email or phone", () => {
+    const stub = { id: "s", first_name: null, last_name: null, email: null, phone: null, source: null, created_at: new Date(now - 60_000).toISOString() };
+    expect(needsResponse([stub], new Set(), now)).toEqual([]);
+    expect(needsResponse([{ ...stub, phone: "+15550001111" }], new Set(), now)).toHaveLength(1);
+  });
+});

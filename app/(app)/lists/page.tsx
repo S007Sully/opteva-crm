@@ -4,6 +4,9 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { ImportLeads } from "@/components/ImportLeads";
 import { ICP_TAGS, icpOf, listsOf, listTag } from "@/lib/leadImport";
 
+// Imports run as a server action on this page: up to 300 leads, one GHL call each.
+export const maxDuration = 60;
+
 const TABS = [["all", "All leads"], ["agency", "Agencies"], ["smb", "SMBs"], ["none", "Untagged"]] as const;
 
 export default async function Lists({ searchParams }: { searchParams: Promise<{ icp?: string; list?: string; new?: string }> }) {

@@ -7,14 +7,15 @@ export const SLA_MINUTES = 15;
 export const WINDOW_MS = 24 * 3600_000;
 
 export type NewLead = { id: string; name: string; source: string | null; created_at: string; minutes: number; overdue: boolean };
-type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; source: string | null; created_at: string };
+type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; phone?: string | null; source: string | null; created_at: string };
 
 /** Lists you upload and contacts you type in are outreach targets, not people who came to you. */
 export const isInbound = (source: string | null | undefined) => !/^(import:|manual$)/i.test((source ?? "").trim());
 
 export function needsResponse(contacts: C[], contactedIds: Set<string>, now = Date.now(), sla = SLA_MINUTES): NewLead[] {
   return contacts
-    .filter((c) => isInbound(c.source) && !contactedIds.has(c.id) && now - new Date(c.created_at).getTime() < WINDOW_MS)
+    // Webhook events can leave a bare stub (no name, email or phone) before the contact details arrive. Nothing to respond to yet.
+    .filter((c) => isInbound(c.source) && !!(c.first_name || c.last_name || c.email || c.phone) && !contactedIds.has(c.id) && now - new Date(c.created_at).getTime() < WINDOW_MS)
     .map((c) => {
       const minutes = Math.max(0, Math.floor((now - new Date(c.created_at).getTime()) / 60_000));
       return { id: c.id, name: [c.first_name, c.last_name].filter(Boolean).join(" ") || c.email || "New lead", source: c.source, created_at: c.created_at, minutes, overdue: minutes >= sla };
@@ -27,7 +28,7 @@ export const waited = (m: number) => (m < 1 ? "just now" : m < 60 ? `${m}m` : m 
 /** Pulls unanswered new leads for a business. Anyone with an outbound text, email or call since they arrived counts as answered. */
 export async function loadNewLeads(sb: { from: (t: string) => any }, locationId: string): Promise<NewLead[]> {
   const since = new Date(Date.now() - WINDOW_MS).toISOString();
-  const { data: cs } = await sb.from("crm_contacts").select("id, first_name, last_name, email, source, created_at")
+  const { data: cs } = await sb.from("crm_contacts").select("id, first_name, last_name, email, phone, source, created_at")
     .eq("location_id", locationId).eq("status", "lead").gte("created_at", since).order("created_at", { ascending: true }).limit(60);
   const contacts = ((cs ?? []) as C[]).filter((c) => isInbound(c.source));
   if (!contacts.length) return [];
