@@ -4,6 +4,7 @@ import { ago, fullName, getContext, money } from "@/lib/context";
 import { multiPipeline, stageLabel, type StageRow } from "@/lib/pipeline";
 import { supabaseServer } from "@/lib/supabase/server";
 import { addNote, createDeal, createTask, knownTags, setContactStatus } from "@/lib/actions";
+import { enrollContact } from "@/lib/sequences";
 import { TagEditor } from "@/components/TagEditor";
 import { IconChat, IconMail, kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
@@ -34,6 +35,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
   const multi = multiPipeline(stages.data ?? []);
   const path = `/contacts/${id}`;
   const tel = telHref(c.phone);
+  const seqList = ctx.canWrite ? ((await sb.from("crm_sequences").select("id, name").eq("location_id", ctx.current!.id).eq("enabled", true).order("name")).data ?? []) : [];
   const sequences = sequenceItems((sends.data ?? []) as unknown as SendRow[]);
 
   return (
@@ -98,6 +100,12 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
                   <span className={`pill ${q.state === "completed" ? "customer" : q.state === "failed" ? "overdue" : q.state === "stopped" ? "lead" : "active"}`}>{q.label}</span>
                 </div>
               ))}
+              {seqList.length > 0 && (
+                <form action={enrollContact.bind(null, id)} className="row">
+                  <select name="sequence" className="select" aria-label="Sequence" style={{ flex: 1 }}>{seqList.map((q) => <option key={q.id} value={q.id}>{q.name}</option>)}</select>
+                  <button className="btn btn-ghost btn-sm">Enroll</button>
+                </form>
+              )}
               {!sequences.length && <p className="muted small" style={{ margin: 0 }}>Not in a sequence. Campaigns this contact is queued for or has received show here.</p>}
             </div>
           </div>
