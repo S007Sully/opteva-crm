@@ -3,6 +3,7 @@ import { Nav } from "@/components/Nav";
 import { Wordmark } from "@/components/Wordmark";
 import { LocationSwitcher } from "@/components/LocationSwitcher";
 import { AskAi } from "@/components/AskAi";
+import { LiveSync } from "@/components/LiveSync";
 import { signOut } from "../login/actions";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
@@ -15,6 +16,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <Nav />
         <div className="foot">
           <LocationSwitcher locations={ctx.locations} current={ctx.current?.id ?? null} />
+          {ctx.current && <LiveSync locationId={ctx.current.id} />}
           <div className="who" title={ctx.email}>{ctx.email}</div>
           <form action={signOut}><button className="signout">Sign out</button></form>
         </div>

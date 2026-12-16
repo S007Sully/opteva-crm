@@ -14,7 +14,7 @@ export const maxDuration = 30;
  * and send the secret in a header: `x-webhook-secret: <GHL_WEBHOOK_SECRET>` (or `Authorization: Bearer <secret>`).
  * The legacy `?secret=` query parameter still works during cutover (set GHL_WEBHOOK_ALLOW_QUERY_SECRET=false to refuse it),
  * but URLs end up in logs, so move off it.
- * Handles: ContactCreate/Update, OpportunityCreate/Update/StageUpdate, InboundMessage/OutboundMessage.
+ * Handles: ContactCreate/Update/Delete, OpportunityCreate/Update/StageUpdate/Delete, InboundMessage/OutboundMessage.
  * Every write is an upsert keyed on the GHL id, so replays are safe.
  *
  * Two payload shapes are accepted:
@@ -133,6 +133,9 @@ export async function POST(req: NextRequest) {
         ...(Array.isArray(b.tags) ? { tags: b.tags } : b.workflow ? {} : { tags: [] }),
       }, { onConflict: "location_id,ghl_contact_id" });
     }
+  } else if (type === "OpportunityDelete") {
+    if (!b.id) return NextResponse.json({ error: "missing opportunity id" }, { status: 400 });
+    await db.from("crm_deals").delete().eq("location_id", loc.id).eq("ghl_opportunity_id", b.id);
   } else if (type.startsWith("Opportunity")) {
     // Workflow deal events are handled below by pullDeals, which reads the contact's deals from GHL.
     if (b.workflow) { /* nothing here */ } else {
