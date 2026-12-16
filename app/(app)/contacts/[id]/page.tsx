@@ -5,7 +5,7 @@ import { multiPipeline, stageLabel, type StageRow } from "@/lib/pipeline";
 import { supabaseServer } from "@/lib/supabase/server";
 import { addNote, createDeal, createTask, knownTags, setContactStatus } from "@/lib/actions";
 import { TagEditor } from "@/components/TagEditor";
-import { kindIcon } from "@/components/Icons";
+import { IconChat, IconMail, kindIcon } from "@/components/Icons";
 import { TaskCheck } from "@/components/TaskCheck";
 import { AiBrief } from "@/components/AiBrief";
 import { CustomFields } from "@/components/CustomFields";
@@ -48,6 +48,12 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
         <div className="row">
           {tel ? <a href={tel} className="btn btn-primary btn-sm"><span className="btn-ico"><IconPhone /></span>Call</a>
             : <button className="btn btn-ghost btn-sm" disabled title="No phone number on this contact"><span className="btn-ico"><IconPhone /></span>Call</button>}
+          {ctx.canWrite && (<>
+            {c.phone && !c.sms_opt_out ? <Link href={`/inbox?c=${id}&ch=sms`} className="btn btn-ghost btn-sm"><span className="btn-ico"><IconChat /></span>Text</Link>
+              : <button className="btn btn-ghost btn-sm" disabled title={c.sms_opt_out ? "Opted out of texts" : "No phone number on this contact"}><span className="btn-ico"><IconChat /></span>Text</button>}
+            {c.email && !c.email_opt_out ? <Link href={`/inbox?c=${id}&ch=email`} className="btn btn-ghost btn-sm"><span className="btn-ico"><IconMail /></span>Email</Link>
+              : <button className="btn btn-ghost btn-sm" disabled title={c.email_opt_out ? "Opted out of emails" : "No email address on this contact"}><span className="btn-ico"><IconMail /></span>Email</button>}
+          </>)}
           {ctx.canWrite ? ["lead", "active", "customer", "lost"].map((s) => (
             <form key={s} action={setContactStatus.bind(null, id, s)}>
               <button className={`btn btn-sm ${c.status === s ? "btn-primary" : "btn-ghost"}`} aria-pressed={c.status === s} style={{ textTransform: "capitalize" }}>{s}</button>
