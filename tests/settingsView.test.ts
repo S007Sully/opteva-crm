@@ -37,3 +37,16 @@ describe("latest", () => {
     expect(latest(null)).toBeNull();
   });
 });
+
+import { beatHealth } from "@/lib/settingsView";
+describe("beatHealth", () => {
+  const now = Date.parse("2026-12-16T20:00:00Z");
+  const at = (m: number) => new Date(now - m * 60_000).toISOString();
+  it("never, ok, failing, late", () => {
+    expect(beatHealth(null, now).state).toBe("never");
+    expect(beatHealth({ ok: true, at: at(8) }, now).state).toBe("ok");
+    expect(beatHealth({ ok: false, at: at(8), detail: "token expired" }, now)).toMatchObject({ state: "failing", text: "Background sync is failing: token expired" });
+    expect(beatHealth({ ok: true, at: at(45) }, now)).toMatchObject({ state: "late", text: "Background sync has not run for 45 minutes" });
+    expect(beatHealth({ ok: true, at: at(300) }, now).text).toContain("5 hours");
+  });
+});

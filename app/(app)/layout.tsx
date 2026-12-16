@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { getContext } from "@/lib/context";
 import { Nav } from "@/components/Nav";
 import { Wordmark } from "@/components/Wordmark";
@@ -6,12 +7,17 @@ import { AskAi } from "@/components/AskAi";
 import { NewLeadAlert } from "@/components/NewLeadAlert";
 import { loadNewLeads } from "@/lib/newLeads";
 import { supabaseServer } from "@/lib/supabase/server";
+import { lastHeartbeat } from "@/lib/heartbeat";
+import { beatHealth } from "@/lib/settingsView";
 import { LiveSync } from "@/components/LiveSync";
 import { signOut } from "../login/actions";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const ctx = await getContext();
   const leads = ctx.current && ctx.canWrite ? await loadNewLeads(await supabaseServer(), ctx.current.id).catch(() => []) : [];
+  // Only speak up when the background sync was running and stopped or started failing. "never" is a fresh install, not an outage.
+  const beat = ctx.current && ctx.canWrite ? beatHealth(await lastHeartbeat(ctx.current.id)) : null;
+  const syncDown = beat && (beat.state === "late" || beat.state === "failing") ? beat.text : null;
   return (
     <div className="shell">
       <aside className="side">
@@ -26,6 +32,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         </div>
       </aside>
       <main className="main">
+        {syncDown && <div className="lead-alert late" role="alert"><span><strong>Sync problem.</strong> {syncDown}. New messages from GHL may be missing.</span><Link href="/settings" className="btn btn-sm btn-primary">Check</Link></div>}
         {leads.length > 0 && <NewLeadAlert leads={leads} />}
         {ctx.current ? children : (
           <div className="card empty"><strong>No business is linked to your account yet.</strong>Ask your opteva admin to add you to a location.</div>
