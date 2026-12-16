@@ -31,3 +31,9 @@ describe("ICP and tags", () => {
     expect(t).toEqual(["icp:smb", "vip", "list:Dec"]); expect(icpOf(t)).toBe("smb"); expect(listsOf(t)).toEqual(["Dec"]);
   });
 });
+
+import { phoneKey, unclosedQuote } from "@/lib/leadImport";
+describe("QA fixes", () => {
+  it("phoneKey matches formats", () => { expect(phoneKey("+1 (555) 000-1111")).toBe(phoneKey("5550001111")); expect(phoneKey("123")).toBeNull(); });
+  it("detects an unterminated quote but not doubled quotes", () => { expect(unclosedQuote('a,"b\nc,d')).toBe(true); expect(unclosedQuote('a,"say ""hi"""')).toBe(false); });
+});

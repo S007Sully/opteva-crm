@@ -93,3 +93,9 @@ export function mergeTags(current: string[] | null | undefined, add: string[]): 
   }
   return out.slice(0, 30);
 }
+
+/** True when a quote is opened and never closed, which would swallow every row after it. Doubled quotes cancel out. */
+export const unclosedQuote = (text: string) => { let q = false; for (const ch of text) if (ch === '"') q = !q; return q; };
+
+/** Last 10 digits, so "+1 (555) 000-1111" and "5550001111" match. Too short to trust returns null. */
+export const phoneKey = (p: string | null | undefined) => { const d = digits(p ?? ""); return d.length >= 7 ? d.slice(-10) : null; };
