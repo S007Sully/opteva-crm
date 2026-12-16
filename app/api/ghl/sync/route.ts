@@ -10,8 +10,9 @@ export const dynamic = "force-dynamic";
 function authorised(req: NextRequest) {
   const want = process.env.CRON_SECRET;
   const got = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!want || got.length !== want.length) return false;
-  return timingSafeEqual(Buffer.from(got), Buffer.from(want));
+  const a = Buffer.from(got), b = Buffer.from(want ?? "");
+  if (!want || a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 export async function GET(req: NextRequest) {
