@@ -9,7 +9,8 @@ import { FieldDefs } from "@/components/FieldDefs";
 import type { FieldDef } from "@/lib/fields";
 import { SettingsTabs } from "@/components/SettingsTabs";
 import { SyncActions } from "@/components/SyncActions";
-import { latest, objectHealth, overallSync, parseTab, type SyncRow } from "@/lib/settingsView";
+import { lastHeartbeat } from "@/lib/heartbeat";
+import { beatHealth, latest, objectHealth, overallSync, parseTab, type SyncRow } from "@/lib/settingsView";
 
 // The import runs one page of GHL data per request; allow headroom for a slow page.
 export const maxDuration = 60;
@@ -53,6 +54,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const syncRows: SyncRow[] = [
     { key: "contacts", label: "Contacts", ...c }, { key: "deals", label: "Opportunities", ...d }, { key: "messages", label: "Conversations", ...m },
   ].map((r) => ({ ...r, health: objectHealth(r.last) }));
+  const beat = beatHealth(status.state === "not_configured" ? null : await lastHeartbeat(loc));
   const overall = overallSync(status.state === "ready", syncRows);
   const lastSync = latest(...syncRows.map((r) => r.last));
   const lastPush = log[0]?.created_at ?? null;
@@ -78,6 +80,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
             <p className="muted" style={{ margin: "0 0 10px" }}>{ctx.current!.name}{ghlLoc ? ` · Location ID ending ${ghlLoc.slice(-4)}` : ""}</p>
             <div className="kv"><span>Last sync</span><strong>{ago(lastSync)}</strong></div>
             <div className="kv"><span>Last push to GHL</span><strong>{ago(lastPush)}</strong></div>
+            <div className="kv"><span>Background sync</span><strong className={`tone-${beat.state === "ok" ? "ok" : beat.state === "never" ? "warn" : "bad"}`}>{beat.text}</strong></div>
             <div className="kv"><span>Sync status</span><strong className={`tone-${overall.tone}`}>{overall.text}</strong></div>
             {!ready && <p className="muted small" style={{ margin: "8px 0 0" }}>{status.detail}</p>}
             <SyncActions ready={ready} />
