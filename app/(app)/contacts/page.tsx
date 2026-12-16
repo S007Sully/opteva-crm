@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SavedViews } from "@/components/SavedViews";
 import { ago, fullName, getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { createContact } from "@/lib/actions";
@@ -54,6 +55,7 @@ export default async function Contacts({ searchParams }: { searchParams: Promise
         </form>
       )}
 
+      <SavedViews path="/contacts" />
       <div className="card">
         <form className="row" style={{ marginBottom: 14 }}>
           <input name="q" defaultValue={sp.q} className="input" placeholder="Search name, email, company or phone" aria-label="Search contacts" style={{ flex: 1, minWidth: 200 }} />

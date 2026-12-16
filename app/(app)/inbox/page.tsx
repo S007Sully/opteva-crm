@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SavedViews } from "@/components/SavedViews";
 import { ago, fullName, getContext } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ghlStatus } from "@/lib/ghl";
@@ -94,6 +95,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
         </div>
       )}
       {status && status.state !== "ready" && <div className="banner"><span><strong>Replies are off for this business.</strong> {status.detail}</span></div>}
+      <SavedViews path="/inbox" />
       {(everyone.length > 0 || search || own !== "all") && (
         <form action="/inbox" className="row" style={{ marginBottom: 12, flexWrap: "wrap" }} role="search">
           <input type="hidden" name="g" value={g} />

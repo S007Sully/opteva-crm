@@ -1,4 +1,6 @@
+import Link from "next/link";
 import { getContext, money } from "@/lib/context";
+import { icpFunnel, parseDays, PERIODS } from "@/lib/icpReport";
 import { multiPipeline, stageLabel } from "@/lib/pipeline";
 import { supabaseServer } from "@/lib/supabase/server";
 
@@ -21,19 +23,24 @@ function Bars({ rows, fmt }: { rows: { label: string; value: number; hint?: stri
   );
 }
 
-export default async function Reports() {
+export default async function Reports({ searchParams }: { searchParams: Promise<{ days?: string }> }) {
+  const days = parseDays((await searchParams).days);
   const ctx = await getContext();
   const loc = ctx.current!.id;
   const sb = await supabaseServer();
   const since = new Date(Date.now() - 56 * DAY).toISOString();
-  const month = new Date(Date.now() - 30 * DAY).toISOString();
-  const [stages, deals, leads, msgs, camps] = await Promise.all([
+  const month = new Date(Date.now() - days * DAY).toISOString();
+  const [stages, deals, leads, msgs, camps, icpContacts, icpMsgs] = await Promise.all([
     sb.from("crm_stages").select("id, name, position, ghl_pipeline_id, pipeline_name").eq("location_id", loc).order("pipeline_position").order("position"),
-    sb.from("crm_deals").select("value, status, stage_id, created_at, updated_at, crm_contacts(source)").eq("location_id", loc).limit(5000),
+    sb.from("crm_deals").select("value, status, stage_id, contact_id, created_at, updated_at, crm_contacts(source)").eq("location_id", loc).limit(5000),
     sb.from("crm_contacts").select("created_at").eq("location_id", loc).gte("created_at", since).limit(5000),
     sb.from("crm_activities").select("direction, kind").eq("location_id", loc).in("kind", ["sms", "email"]).gte("created_at", month).limit(10000),
     ctx.canWrite ? sb.from("crm_campaigns").select("name, channel, status, total, sent, failed, created_at").eq("location_id", loc).order("created_at", { ascending: false }).limit(8) : Promise.resolve({ data: [] }),
+    sb.from("crm_contacts").select("id, tags").eq("location_id", loc).limit(5000),
+    sb.from("crm_activities").select("contact_id, direction").eq("location_id", loc).in("kind", ["sms", "email"]).gte("created_at", month).not("contact_id", "is", null).limit(20000),
   ]);
+  const funnel = icpFunnel((icpContacts.data ?? []) as { id: string; tags: string[] | null }[], (icpMsgs.data ?? []) as { contact_id: string; direction: string | null }[],
+    (deals.data ?? []).map((d) => ({ contact_id: d.contact_id as string | null, status: d.status, value: d.value })));
   const all = deals.data ?? [];
   const open = all.filter((d) => d.status === "open"), won = all.filter((d) => d.status === "won"), lost = all.filter((d) => d.status === "lost");
   const sum = (a: { value: unknown }[]) => a.reduce((s, d) => s + Number(d.value), 0);
@@ -64,12 +71,21 @@ export default async function Reports() {
 
   return (
     <>
-      <div className="head"><div><h1>Reports</h1><p>How {ctx.current!.name} is performing</p></div></div>
+      <div className="head"><div><h1>Reports</h1><p>How {ctx.current!.name} is performing</p></div>
+        <div className="row" role="tablist" aria-label="Period">{PERIODS.map((p) => <Link key={p} href={`/reports?days=${p}`} role="tab" aria-selected={days === p} className={`btn btn-sm ${days === p ? "btn-primary" : "btn-ghost"}`}>{p} days</Link>)}</div></div>
       <div className="grid kpis">
         <div className="card kpi"><div className="label">Open pipeline</div><div className="value">{money(sum(open))}</div><div className="hint">{open.length} open deals</div></div>
         <div className="card kpi"><div className="label">Won</div><div className="value">{money(sum(won))}</div><div className="hint">{won.length} deals · avg {won.length ? money(sum(won) / won.length) : "$0"}</div></div>
         <div className="card kpi"><div className="label">Win rate</div><div className="value">{decided ? Math.round((won.length / decided) * 100) : 0}%</div><div className="hint">{decided} decided deals</div></div>
         <div className="card kpi"><div className="label">Avg days to close</div><div className="value">{cycle ?? "n/a"}</div><div className="hint">created to won</div></div>
+      </div>
+      <div className="card" style={{ marginBottom: 14 }}>
+        <h2>Outreach by ICP, last {days} days</h2>
+        <div className="table-wrap"><table>
+          <thead><tr><th>ICP</th><th>Leads</th><th>Messaged</th><th>Replied</th><th>Reply rate</th><th>Deals</th><th>Won</th></tr></thead>
+          <tbody>{funnel.map((r) => <tr key={r.key}><td><strong>{r.label}</strong></td><td>{r.leads}</td><td>{r.contacted}</td><td>{r.replied}</td><td>{r.replyRate}%</td><td>{r.deals}</td><td>{r.won ? `${r.won} · ${money(r.wonValue)}` : "0"}</td></tr>)}</tbody>
+        </table></div>
+        <p className="muted small" style={{ marginBottom: 0 }}>Tag leads with <code>icp:agency</code> or <code>icp:smb</code> (the Lists import does it for you) to see which ICP answers and closes.</p>
       </div>
       <div className="grid two">
         <div className="card"><h2>Open pipeline by stage</h2>{byStage.length ? <Bars rows={byStage} fmt={money} /> : <div className="empty">No stages yet.</div>}</div>
@@ -77,7 +93,7 @@ export default async function Reports() {
       </div>
       <div className="grid two">
         <div className="card"><h2>New contacts per week</h2><Bars rows={weeks} fmt={(n) => String(n)} /></div>
-        <div className="card"><h2>Conversations, last 30 days</h2>
+        <div className="card"><h2>Conversations, last {days} days</h2>
           <div className="list">
             <div className="list-item"><div className="body"><strong>{inbound}</strong><p>Received from contacts</p></div></div>
             <div className="list-item"><div className="body"><strong>{outbound}</strong><p>Sent by your team</p></div></div>
