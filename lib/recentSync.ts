@@ -8,7 +8,8 @@ import { supabaseAdmin } from "./supabase/server";
  * most recently active conversations and saves any message the CRM does not have yet.
  * Keyed on the GHL message id, so running it again adds nothing.
  */
-export async function syncRecentMessages(locationId: string, threads = 20, perThread = 20) {
+// A sequence releases a batch at once, so look at up to 100 threads but only open the ones that changed in the last 45 minutes.
+export async function syncRecentMessages(locationId: string, threads = 100, perThread = 10, windowMinutes = 45, maxOpen = 60) {
   const db = supabaseAdmin();
   const { data: loc } = await db.from("locations").select("agency_id").eq("id", locationId).maybeSingle();
   if (!loc) return { threads: 0, added: 0, fixed: 0, note: "unknown location" };
@@ -16,7 +17,10 @@ export async function syncRecentMessages(locationId: string, threads = 20, perTh
 
   const found = await ghl(locationId, "GET", (g) => `/conversations/search?locationId=${encodeURIComponent(g)}&limit=${threads}&sortBy=last_message_date&sort=desc`, undefined, V_CONVERSATIONS);
   if (!found.ok) return { threads: 0, added: 0, fixed: 0, note: found.reason };
-  const convs: any[] = found.data?.conversations ?? [];
+  const all: any[] = found.data?.conversations ?? [];
+  const cutoff = Date.now() - windowMinutes * 60_000;
+  const when = (c: any) => { const v = c.lastMessageDate; const t = typeof v === "number" ? v : Date.parse(String(v ?? "")); return Number.isFinite(t) ? t : null; };
+  const convs = all.filter((c) => { const t = when(c); return t === null || t >= cutoff; }).slice(0, maxOpen);
 
   const pulled: { c: any; list: any[] }[] = [];
   for (let i = 0; i < convs.length; i += 10) {
