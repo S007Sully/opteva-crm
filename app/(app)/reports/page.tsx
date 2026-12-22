@@ -65,7 +65,10 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const byStage = (stages.data ?? []).map((s) => {
     const ds = open.filter((d) => d.stage_id === s.id);
     return { label: stageLabel(s, multi), value: sum(ds), hint: `${ds.length} deals`, keep: ds.length > 0 || !!s.ghl_pipeline_id };
-  }).filter((s) => s.keep);
+  }).filter((s) => s.keep && s.hint !== "0 deals");
+  // Most deals carry no dollar value, so every bar would be empty. Fall back to deal counts so the chart still says something.
+  const stagesAllZero = byStage.length > 0 && byStage.every((s) => s.value === 0);
+  const stageRows = stagesAllZero ? byStage.map((s) => ({ ...s, value: Number(s.hint.split(" ")[0]), hint: "" })) : byStage;
   const m = msgs.data ?? [];
   const inbound = m.filter((x) => x.direction === "inbound").length, outbound = m.length - inbound;
 
@@ -88,7 +91,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         <p className="muted small" style={{ marginBottom: 0 }}>Tag leads with <code>icp:agency</code> or <code>icp:smb</code> (the Lists import does it for you) to see which ICP answers and closes.</p>
       </div>
       <div className="grid two">
-        <div className="card"><h2>Open pipeline by stage</h2>{byStage.length ? <Bars rows={byStage} fmt={money} /> : <div className="empty">No stages yet.</div>}</div>
+        <div className="card"><h2>Open pipeline by stage</h2>{byStage.length ? <Bars rows={stageRows} fmt={stagesAllZero ? (n) => `${n} deals` : money} /> : <div className="empty">No stages yet.</div>}</div>
         <div className="card"><h2>Revenue won by source</h2>{sources.length ? <Bars rows={sources} fmt={money} /> : <div className="empty"><strong>No won deals yet.</strong>Won deals show here grouped by where the contact came from.</div>}</div>
       </div>
       <div className="grid two">

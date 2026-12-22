@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { SavedViews } from "@/components/SavedViews";
-import { ago, fullName, getContext } from "@/lib/context";
+import { ago, fullName, getContext, initials } from "@/lib/context";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ghlStatus } from "@/lib/ghl";
 import { ReplyForm } from "@/components/ReplyForm";
 import { previewOf, replySubject, splitEmail } from "@/lib/email";
+import { smsKeyword } from "@/lib/optout";
 import { cleanTerm, matchesOwner, matchesSearch, parseOwner } from "@/lib/filters";
 
 export const maxDuration = 60;
@@ -38,8 +39,14 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
   };
   // Groups by who spoke last. Quiet after three days means "no response yet".
   const QUIET = 3 * 86400_000;
-  const groupOf = (t: (typeof everyone)[number]) =>
-    t.last.direction === "inbound" ? "needs" : Date.now() - new Date(t.last.created_at).getTime() > QUIET ? "quiet" : "waiting";
+  // A reply is owed for the last text or email, not for a call. Opt-out words (STOP) need no reply either.
+  const lastText = new Map<string, (typeof all)[number]>();
+  for (const m of all) if (m.kind !== "call" && m.contact_id && !lastText.has(m.contact_id)) lastText.set(m.contact_id, m);
+  const groupOf = (t: (typeof everyone)[number]) => {
+    const lt = lastText.get(t.contact.id);
+    if (lt?.direction === "inbound" && !smsKeyword(lt.body)) return "needs";
+    return Date.now() - new Date(t.last.created_at).getTime() > QUIET ? "quiet" : "waiting";
+  };
   const counts = { needs: 0, waiting: 0, quiet: 0 };
   for (const t of everyone) counts[groupOf(t) as keyof typeof counts]++;
   const tabs = [["needs", "Needs reply"], ["waiting", "Waiting on them"], ["quiet", "No response yet"], ["all", "All"]] as const;
@@ -84,7 +91,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
           <div style={{ marginTop: 10 }}>
             {found.length ? found.map((c) => (
               <Link key={c.id} href={`/inbox?c=${c.id}`} className="thread">
-                <span className="avatar">{fullName(c).slice(0, 2).toUpperCase()}</span>
+                <span className="avatar">{initials(fullName(c))}</span>
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <strong>{fullName(c)}</strong>
                   <span className="preview" style={{ display: "block" }}>{[c.phone, c.email].filter(Boolean).join(" · ") || "No phone or email on file"}</span>
@@ -121,7 +128,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
           <div className="card thread-list">
             {list.map((t) => (
               <Link key={t.contact.id} href={href({ g, c: t.contact.id })} className="thread" aria-current={t.contact.id === activeId}>
-                <span className="avatar">{fullName(t.contact).slice(0, 2).toUpperCase()}</span>
+                <span className="avatar">{initials(fullName(t.contact))}</span>
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <strong style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>{fullName(t.contact)}<span className="muted small" style={{ fontWeight: 400 }}>{ago(t.last.created_at)}</span></strong>
                   <span className="preview" style={{ display: "block" }}>{t.last.kind === "email" ? "✉ " : ""}{previewOf(t.last.kind, t.last.body)}</span>
@@ -138,7 +145,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
                 <div key={m.id} className={`msg ${m.direction === "outbound" ? "out" : ""}`}>
                   {m.kind === "email" ? (() => { const e = splitEmail(m.body); return (<>
                     {e.subject && <strong className="subj">{e.subject}</strong>}
-                    <span className="mailtext">{e.text}</span></>); })() : m.body}
+                    <span className="mailtext">{e.text}</span></>); })() : (m.body?.trim() || <span className="muted">{m.kind === "call" ? "Call" : "(No text. Media or an empty message.)"}</span>)}
                   <span className="when">{m.kind.toUpperCase()} · {ago(m.created_at)}</span>
                 </div>
               ))}

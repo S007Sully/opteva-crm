@@ -37,8 +37,21 @@ export const getContext = cache(async (): Promise<Ctx> => {
 export const money = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n || 0);
 
-export const fullName = (c: { first_name?: string | null; last_name?: string | null; email?: string | null }) =>
-  [c.first_name, c.last_name].filter(Boolean).join(" ") || c.email || "Unnamed contact";
+/** Best label we have for a contact: name, then email, then phone. Never a wall of "Unnamed contact" when a number is on file. */
+export const fullName = (c: { first_name?: string | null; last_name?: string | null; email?: string | null; phone?: string | null }) =>
+  [c.first_name, c.last_name].filter(Boolean).join(" ") || c.email || prettyPhone(c.phone) || "Unnamed contact";
+
+export function prettyPhone(p?: string | null) {
+  const d = (p ?? "").replace(/\D/g, "");
+  const n = d.length === 11 && d.startsWith("1") ? d.slice(1) : d;
+  return n.length === 10 ? `(${n.slice(0, 3)}) ${n.slice(3, 6)}-${n.slice(6)}` : (p ?? "").trim();
+}
+
+/** Two letters for an avatar. Falls back to # when the label is a phone number or empty. */
+export const initials = (label: string) => {
+  const w = label.replace(/[^\p{L}\s]/gu, " ").trim().split(/\s+/).filter(Boolean);
+  return w.length ? (w.length > 1 ? w[0][0] + w[1][0] : w[0].slice(0, 2)).toUpperCase() : "#";
+};
 
 export function ago(iso?: string | null) {
   if (!iso) return "never";

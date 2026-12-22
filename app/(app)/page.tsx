@@ -36,7 +36,7 @@ export default async function Dashboard() {
   const closed = won.length + all.filter((d) => d.status === "lost").length;
   const pipelineValue = open.reduce((s, d) => s + Number(d.value), 0);
   const since = (from: number, to: number) => all.filter((d) => { const t = Date.now() - new Date(d.created_at).getTime(); return t >= from && t < to; }).reduce((a, d) => a + Number(d.value), 0);
-  const pipelineTrend = trend(since(0, 30 * DAY), since(30 * DAY, 60 * DAY), "new pipeline vs prior 30d", money);
+  const pipelineTrend = trend(since(0, 30 * DAY), since(30 * DAY, 60 * DAY), "pipeline vs prior 30d", money);
   const leadsTrend = trend(newLeads.count ?? 0, prevLeads.count ?? 0, "vs prior week");
   const conv = conversationStats((convos.data ?? []) as { contact_id: string; direction: string | null; created_at: string }[]);
   const dueCount = dueToday.count ?? 0;
@@ -45,9 +45,8 @@ export default async function Dashboard() {
   const byStage = (stages.data ?? []).map((s) => {
     const ds = all.filter((d) => d.stage_id === s.id && d.status !== "lost");
     return { ...s, name: stageLabel(s, multi), count: ds.length, value: ds.reduce((a, d) => a + Number(d.value), 0) };
-  }).filter((s) => s.count || s.ghl_pipeline_id);
+  }).filter((s) => s.count);
   const maxVal = Math.max(1, ...byStage.map((s) => s.value));
-  const firstName = ctx.email.split("@")[0];
   const focus = ctx.canWrite ? await todaysFocus(loc).catch(() => null) : null;
 
   return (
@@ -55,12 +54,11 @@ export default async function Dashboard() {
       <div className="head">
         <div>
           <h1>{ctx.current!.name}</h1>
-          <p>Welcome back, {firstName}. Here’s where things stand.</p>
+          <p>Here’s where things stand today.</p>
         </div>
         {ctx.canWrite && <div className="row"><Link href="/contacts?new=1" className="btn btn-ghost">Add contact</Link><Link href="/pipeline?new=1" className="btn btn-primary">New deal</Link></div>}
       </div>
 
-      {focus && <TodaysFocus f={focus} />}
 
       <div className="grid kpis">
         <div className="card kpi"><div className="label">Open opportunities</div><div className="value">{money(pipelineValue)}</div><div className={`trend ${pipelineTrend.dir}`}>{pipelineTrend.text}</div><div className="hint">{open.length} open deals</div></div>
@@ -68,6 +66,8 @@ export default async function Dashboard() {
         <Link href="/inbox" className="card kpi"><div className="label">Conversations</div><div className="value">{conv.total}</div>{conv.needReply ? <span className="pill today">{conv.needReply} need reply</span> : <span className="pill customer">All replied</span>}<div className="hint">{conv.oldestWaitingMs !== null ? `Oldest waiting ${waitLabel(conv.oldestWaitingMs)}` : "Last 7 days"}</div></Link>
         <Link href="/tasks" className="card kpi"><div className="label">Tasks due today</div><div className="value">{dueCount}</div>{overdueCount ? <span className="pill overdue">{overdueCount} overdue</span> : <span className="pill customer">None overdue</span>}<div className="hint">{closed ? `${Math.round((won.length / closed) * 100)}% win rate · ${money(won.reduce((s, d) => s + Number(d.value), 0))} won` : "No decided deals yet"}</div></Link>
       </div>
+
+      {focus && <TodaysFocus f={focus} />}
 
       <div className="grid two">
         <div className="card">

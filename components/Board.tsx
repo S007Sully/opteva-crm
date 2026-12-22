@@ -31,15 +31,15 @@ export function Board({ stages, deals, canWrite }: { stages: Stage[]; deals: Dea
             onDrop={(e) => { e.preventDefault(); drop(s.id, e.dataTransfer.getData("text/plain")); }}>
             <div className="col-head">
               <span><span className="swatch" style={{ background: s.color ?? "var(--teal)" }} />{s.name}</span>
-              <span className="meta">{col.length} · {money(col.reduce((a, d) => a + d.value, 0))}</span>
+              <span className="meta">{col.length}{col.some((d) => d.value > 0) ? ` · ${money(col.reduce((a, d) => a + d.value, 0))}` : ""}</span>
             </div>
             {col.map((d) => (
               <article key={d.id} className="deal" draggable={canWrite} onDragStart={(e) => e.dataTransfer.setData("text/plain", d.id)}>
                 <span className="t">{d.title}</span>
-                <span className="v">{money(d.value)}</span>
+                {d.value > 0 && <span className="v">{money(d.value)}</span>}
                 {d.contact && <Link className="c" href={`/contacts/${d.contact.id}`}>{d.contact.name}</Link>}
                 {canWrite && (
-                  <select className="select small" aria-label={`Move ${d.title} to stage`} value={d.stage_id ?? ""} onChange={(e) => drop(e.target.value, d.id)} style={{ padding: "4px 8px" }}>
+                  <select className="select small deal-move" aria-label={`Move ${d.title} to stage`} value={d.stage_id ?? ""} onChange={(e) => drop(e.target.value, d.id)} style={{ padding: "4px 8px" }}>
                     {stages.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
                   </select>
                 )}

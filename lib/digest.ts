@@ -1,3 +1,4 @@
+import { smsKeyword } from "./optout";
 import { fullName } from "./context";
 import { supabaseServer } from "./supabase/server";
 
@@ -10,7 +11,7 @@ export type Focus = {
 
 const DAY = 86400e3;
 const days = (iso: string) => Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / DAY));
-type Who = { id: string; first_name: string | null; last_name: string | null; email: string | null } | null;
+type Who = { id: string; first_name: string | null; last_name: string | null; email: string | null; phone?: string | null } | null;
 
 /** What needs a person today, worked out from the data. No AI involved, so it is instant and free. */
 export async function todaysFocus(loc: string): Promise<Focus> {
@@ -18,11 +19,11 @@ export async function todaysFocus(loc: string): Promise<Focus> {
   const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
   const endToday = new Date(); endToday.setHours(23, 59, 59, 999);
   const [overdue, today, stale, acts, fresh] = await Promise.all([
-    sb.from("crm_tasks").select("title, due_at, crm_contacts(id, first_name, last_name, email)", { count: "exact" }).eq("location_id", loc).eq("done", false).lt("due_at", startToday.toISOString()).order("due_at").limit(5),
-    sb.from("crm_tasks").select("title, due_at, crm_contacts(id, first_name, last_name, email)", { count: "exact" }).eq("location_id", loc).eq("done", false).gte("due_at", startToday.toISOString()).lte("due_at", endToday.toISOString()).order("due_at").limit(5),
-    sb.from("crm_deals").select("title, value, updated_at, contact_id, crm_contacts(id, first_name, last_name, email)", { count: "exact" }).eq("location_id", loc).eq("status", "open").lt("updated_at", new Date(Date.now() - 7 * DAY).toISOString()).order("value", { ascending: false }).limit(5),
+    sb.from("crm_tasks").select("title, due_at, crm_contacts(id, first_name, last_name, email, phone)", { count: "exact" }).eq("location_id", loc).eq("done", false).lt("due_at", startToday.toISOString()).order("due_at").limit(3),
+    sb.from("crm_tasks").select("title, due_at, crm_contacts(id, first_name, last_name, email, phone)", { count: "exact" }).eq("location_id", loc).eq("done", false).gte("due_at", startToday.toISOString()).lte("due_at", endToday.toISOString()).order("due_at").limit(3),
+    sb.from("crm_deals").select("title, value, updated_at, contact_id, crm_contacts(id, first_name, last_name, email, phone)", { count: "exact" }).eq("location_id", loc).eq("status", "open").lt("updated_at", new Date(Date.now() - 7 * DAY).toISOString()).order("value", { ascending: false }).limit(3),
     sb.from("crm_activities").select("contact_id, direction, kind, body, created_at").eq("location_id", loc).in("kind", ["sms", "email"]).not("contact_id", "is", null).order("created_at", { ascending: false }).limit(600),
-    sb.from("crm_contacts").select("id, first_name, last_name, email, source, created_at", { count: "exact" }).eq("location_id", loc).eq("status", "lead").is("last_activity_at", null).gte("created_at", new Date(Date.now() - 14 * DAY).toISOString()).order("created_at", { ascending: false }).limit(5),
+    sb.from("crm_contacts").select("id, first_name, last_name, email, source, created_at", { count: "exact" }).eq("location_id", loc).eq("status", "lead").is("last_activity_at", null).gte("created_at", new Date(Date.now() - 14 * DAY).toISOString()).order("created_at", { ascending: false }).limit(3),
   ]);
   const who = (c: unknown) => (c ? fullName(c as NonNullable<Who>) : "No contact");
   const cid = (c: unknown) => (c as Who)?.id ?? null;
@@ -32,12 +33,12 @@ export async function todaysFocus(loc: string): Promise<Focus> {
   for (const a of acts.data ?? []) {
     if (seen.has(a.contact_id)) continue;
     seen.add(a.contact_id);
-    if (a.direction === "inbound") waiting.push({ id: a.contact_id, at: a.created_at, body: a.body ?? "" });
+    if (a.direction === "inbound" && !smsKeyword(a.body) && (a.body ?? "").trim()) waiting.push({ id: a.contact_id, at: a.created_at, body: a.body ?? "" });
   }
   const names = new Map<string, string>();
-  const top = waiting.slice(0, 5);
+  const top = waiting.slice(0, 3);
   if (top.length) {
-    const { data } = await sb.from("crm_contacts").select("id, first_name, last_name, email").in("id", top.map((w) => w.id));
+    const { data } = await sb.from("crm_contacts").select("id, first_name, last_name, email, phone").in("id", top.map((w) => w.id));
     for (const c of data ?? []) names.set(c.id, fullName(c));
   }
   return {
