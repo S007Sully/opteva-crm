@@ -1,3 +1,4 @@
+import { fetchAll } from "@/lib/fetchAll";
 import Link from "next/link";
 import { ago, fullName, getContext, money } from "@/lib/context";
 import { multiPipeline, stageLabel } from "@/lib/pipeline";
@@ -25,7 +26,7 @@ export default async function Dashboard() {
     sb.from("crm_contacts").select("id", { count: "exact", head: true }).eq("location_id", loc).gte("created_at", twoWeeksAgo).lt("created_at", weekAgo),
     sb.from("crm_tasks").select("id, title, due_at, done, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).eq("done", false).lte("due_at", endOfToday.toISOString()).order("due_at").limit(6),
     sb.from("crm_activities").select("id, kind, body, created_at, direction, crm_contacts(id, first_name, last_name, email)").eq("location_id", loc).order("created_at", { ascending: false }).limit(8),
-    sb.from("crm_activities").select("contact_id, direction, created_at").eq("location_id", loc).in("kind", ["sms", "email"]).not("contact_id", "is", null).gte("created_at", weekAgo).order("created_at", { ascending: false }).limit(2000),
+    fetchAll(() => sb.from("crm_activities").select("contact_id, direction, created_at").eq("location_id", loc).in("kind", ["sms", "email"]).not("contact_id", "is", null).gte("created_at", weekAgo).order("created_at", { ascending: false }).order("id")).then((data) => ({ data })),
     sb.from("crm_tasks").select("id", { count: "exact", head: true }).eq("location_id", loc).eq("done", false).gte("due_at", startOfToday.toISOString()).lte("due_at", endOfToday.toISOString()),
     sb.from("crm_tasks").select("id", { count: "exact", head: true }).eq("location_id", loc).eq("done", false).lt("due_at", startOfToday.toISOString()),
   ]);

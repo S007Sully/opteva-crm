@@ -1,3 +1,4 @@
+import { fetchAll } from "@/lib/fetchAll";
 import Link from "next/link";
 import { SavedViews } from "@/components/SavedViews";
 import { ago, fullName, getContext } from "@/lib/context";
@@ -15,7 +16,7 @@ export default async function Lists({ searchParams }: { searchParams: Promise<{ 
   const ctx = await getContext();
   const sb = await supabaseServer();
   const loc = ctx.current!.id;
-  const { data: tagRows } = await sb.from("crm_contacts").select("tags").eq("location_id", loc).limit(5000);
+  const tagRows = await fetchAll(() => sb.from("crm_contacts").select("tags").eq("location_id", loc).order("id"));
   const counts = { all: tagRows?.length ?? 0, agency: 0, smb: 0, none: 0 };
   const lists = new Map<string, number>();
   for (const r of tagRows ?? []) {

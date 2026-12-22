@@ -1,3 +1,4 @@
+import { fetchAll } from "@/lib/fetchAll";
 import Link from "next/link";
 import { SavedViews } from "@/components/SavedViews";
 import { ago, fullName, getContext } from "@/lib/context";
@@ -25,7 +26,7 @@ export default async function Contacts({ searchParams }: { searchParams: Promise
   const { data, count } = await q;
   const rows = data ?? [];
   // Tags actually in use here, for the tag filter.
-  const { data: tagRows } = await sb.from("crm_contacts").select("tags").eq("location_id", ctx.current!.id).limit(2000);
+  const tagRows = await fetchAll(() => sb.from("crm_contacts").select("tags").eq("location_id", ctx.current!.id).order("id"));
   const allTags = [...new Set((tagRows ?? []).flatMap((r) => (r.tags ?? []) as string[]))].sort((a, b) => a.localeCompare(b));
   const filtered = !!(sp.q || sp.status || sp.tag || own !== "all");
 

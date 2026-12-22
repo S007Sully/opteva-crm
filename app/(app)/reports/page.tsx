@@ -1,3 +1,4 @@
+import { fetchAll } from "@/lib/fetchAll";
 import Link from "next/link";
 import { getContext, money } from "@/lib/context";
 import { icpFunnel, parseDays, PERIODS } from "@/lib/icpReport";
@@ -32,12 +33,12 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const month = new Date(Date.now() - days * DAY).toISOString();
   const [stages, deals, leads, msgs, camps, icpContacts, icpMsgs] = await Promise.all([
     sb.from("crm_stages").select("id, name, position, ghl_pipeline_id, pipeline_name").eq("location_id", loc).order("pipeline_position").order("position"),
-    sb.from("crm_deals").select("value, status, stage_id, contact_id, created_at, updated_at, crm_contacts(source)").eq("location_id", loc).limit(5000),
-    sb.from("crm_contacts").select("created_at").eq("location_id", loc).gte("created_at", since).limit(5000),
-    sb.from("crm_activities").select("direction, kind").eq("location_id", loc).in("kind", ["sms", "email"]).gte("created_at", month).limit(10000),
+    fetchAll(() => sb.from("crm_deals").select("value, status, stage_id, contact_id, created_at, updated_at, crm_contacts(source)").eq("location_id", loc).order("id")).then((data) => ({ data })),
+    fetchAll(() => sb.from("crm_contacts").select("created_at").eq("location_id", loc).gte("created_at", since).order("id")).then((data) => ({ data })),
+    fetchAll(() => sb.from("crm_activities").select("direction, kind").eq("location_id", loc).in("kind", ["sms", "email"]).gte("created_at", month).order("id")).then((data) => ({ data })),
     ctx.canWrite ? sb.from("crm_campaigns").select("name, channel, status, total, sent, failed, created_at").eq("location_id", loc).order("created_at", { ascending: false }).limit(8) : Promise.resolve({ data: [] }),
-    sb.from("crm_contacts").select("id, tags").eq("location_id", loc).limit(5000),
-    sb.from("crm_activities").select("contact_id, direction").eq("location_id", loc).in("kind", ["sms", "email"]).gte("created_at", month).not("contact_id", "is", null).limit(20000),
+    fetchAll(() => sb.from("crm_contacts").select("id, tags").eq("location_id", loc).order("id")).then((data) => ({ data })),
+    fetchAll(() => sb.from("crm_activities").select("contact_id, direction").eq("location_id", loc).in("kind", ["sms", "email"]).gte("created_at", month).not("contact_id", "is", null).order("id")).then((data) => ({ data })),
   ]);
   const funnel = icpFunnel((icpContacts.data ?? []) as { id: string; tags: string[] | null }[], (icpMsgs.data ?? []) as { contact_id: string; direction: string | null }[],
     (deals.data ?? []).map((d) => ({ contact_id: d.contact_id as string | null, status: d.status, value: d.value })));
