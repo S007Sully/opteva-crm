@@ -49,7 +49,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
   };
   const counts = { needs: 0, waiting: 0, quiet: 0 };
   for (const t of everyone) counts[groupOf(t) as keyof typeof counts]++;
-  const tabs = [["needs", "Needs reply"], ["waiting", "Waiting on them"], ["quiet", "No response yet"], ["all", "All"]] as const;
+  const tabs = [["needs", "Needs reply"], ["all", "Everyone"]] as const;
   const g = tabs.some(([k]) => k === sp.g) ? sp.g! : counts.needs ? "needs" : "all";
   const list = g === "all" ? everyone : everyone.filter((t) => groupOf(t) === g);
   const activeId = sp.c ?? (sp.new ? undefined : list[0]?.contact.id);
@@ -102,8 +102,10 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
         </div>
       )}
       {status && status.state !== "ready" && <div className="banner"><span><strong>Replies are off for this business.</strong> {status.detail}</span></div>}
-      <SavedViews path="/inbox" />
       {(everyone.length > 0 || search || own !== "all") && (
+        <details className="tuck" open={!!search || own !== "all"}>
+          <summary>Search and filter</summary>
+          <SavedViews path="/inbox" />
         <form action="/inbox" className="row" style={{ marginBottom: 12, flexWrap: "wrap" }} role="search">
           <input type="hidden" name="g" value={g} />
           <input name="s" defaultValue={search} className="input" placeholder="Search inbox" aria-label="Search inbox" style={{ flex: 1, minWidth: 200 }} />
@@ -113,12 +115,13 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
           <button className="btn btn-ghost">Filter</button>
           {(search || own !== "all") && <Link href={`/inbox?g=${g}`} className="btn btn-ghost btn-sm">Clear</Link>}
         </form>
+        </details>
       )}
       {(everyone.length > 0 || search || own !== "all") && (
         <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }} role="tablist" aria-label="Conversation groups">
           {tabs.map(([k, label]) => (
             <Link key={k} href={href({ g: k })} role="tab" aria-selected={g === k} className={`btn btn-sm ${g === k ? "btn-primary" : "btn-ghost"}`}>
-              {label}{k !== "all" ? ` ${counts[k]}` : ""}
+              {label}{k === "needs" ? ` ${counts.needs}` : ""}
             </Link>
           ))}
         </div>
