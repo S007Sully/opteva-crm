@@ -1,5 +1,5 @@
-import { fetchAll } from "@/lib/fetchAll";
 "use server";
+import { fetchAll } from "@/lib/fetchAll";
 import { revalidatePath } from "next/cache";
 import { getContext } from "./context";
 import { ghl } from "./ghl";
