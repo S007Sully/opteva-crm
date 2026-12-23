@@ -49,9 +49,9 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
   };
   const counts = { needs: 0, waiting: 0, quiet: 0 };
   for (const t of everyone) counts[groupOf(t) as keyof typeof counts]++;
-  const tabs = [["needs", "Needs reply"], ["all", "Everyone"]] as const;
+  const tabs = [["needs", "Needs reply"], ["waiting", "Sent"], ["all", "Everyone"]] as const;
   const g = tabs.some(([k]) => k === sp.g) ? sp.g! : counts.needs ? "needs" : "all";
-  const list = g === "all" ? everyone : everyone.filter((t) => groupOf(t) === g);
+  const list = g === "all" ? everyone : everyone.filter((t) => (g === "waiting" ? groupOf(t) !== "needs" : groupOf(t) === g));
   const activeId = sp.c ?? (sp.new ? undefined : list[0]?.contact.id);
   let active: { contact: C; last: (typeof all)[number] | null } | undefined = everyone.find((t) => t.contact.id === activeId);
   // Starting a new conversation: the contact has no messages yet, so load them directly.

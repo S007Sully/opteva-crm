@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { smsKeyword } from "@/lib/optout";
 import { ghl, V_CONVERSATIONS } from "@/lib/ghl";
-import { mapMessage } from "@/lib/messages";
+import { dropEchoes, mapMessage } from "@/lib/messages";
 import { fromWorkflow, type Body } from "@/lib/ghlWebhook";
 import { checkWebhookSecret } from "@/lib/webhookAuth";
 
@@ -70,8 +70,9 @@ async function pullMessages(db: ReturnType<typeof supabaseAdmin>, base: Body, lo
       });
     }
   }
-  if (!rows.length) return 0;
-  const { data, error } = await db.from("crm_activities").upsert(rows, { onConflict: "location_id,ghl_message_id", ignoreDuplicates: true }).select("kind, direction, body, created_at");
+  const fresh = await dropEchoes(db, loc, rows);
+  if (!fresh.length) return 0;
+  const { data, error } = await db.from("crm_activities").upsert(fresh, { onConflict: "location_id,ghl_message_id", ignoreDuplicates: true }).select("kind, direction, body, created_at");
   if (error) { console.warn("[ghl-webhook] message save failed", error.message); return 0; }
   // A newly arrived STOP or START text changes whether this person can be texted. The most recent one wins.
   const words = (data ?? []).filter((r) => r.kind === "sms" && r.direction === "inbound")

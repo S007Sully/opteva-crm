@@ -35,3 +35,29 @@ export function mapMessage(msg: Msg): { kind: "sms" | "email" | "call"; directio
   const body = plainText(msg.body) || (kind === "call" ? `Call ${msg.status ?? ""}`.trim() : "");
   return { kind, direction, body };
 }
+
+/**
+ * GHL can report one email under two ids: the id returned when the CRM sends it, and the id the sync reads back later.
+ * Keyed on the id alone that is two rows. An "echo" is an outbound row that matches one we already hold
+ * (same person, channel and text, within two minutes) under a different id.
+ */
+const ECHO_MS = 120_000;
+type EchoRow = { contact_id?: unknown; kind?: unknown; direction?: unknown; body?: unknown; ghl_message_id?: unknown; created_at?: unknown };
+export function isEcho(row: EchoRow, held: EchoRow[]): boolean {
+  if (row.direction !== "outbound" || !row.contact_id) return false;
+  const t = row.created_at ? new Date(String(row.created_at)).getTime() : Date.now();
+  return held.some((h) => h.contact_id === row.contact_id && h.kind === row.kind && h.direction === "outbound" && h.body === row.body
+    && h.ghl_message_id !== row.ghl_message_id && Math.abs(new Date(String(h.created_at)).getTime() - t) <= ECHO_MS);
+}
+
+/** Drops outbound rows that the CRM already recorded when it sent them. Works on any Supabase-like client. */
+export async function dropEchoes<T extends EchoRow>(db: { from: (t: string) => any }, loc: string, rows: T[]): Promise<T[]> {
+  const out = rows.filter((r) => r.direction === "outbound" && r.contact_id);
+  if (!out.length) return rows;
+  const times = out.map((r) => (r.created_at ? new Date(String(r.created_at)).getTime() : Date.now()));
+  const from = new Date(Math.min(...times) - ECHO_MS).toISOString(), to = new Date(Math.max(...times) + ECHO_MS).toISOString();
+  const { data } = await db.from("crm_activities").select("contact_id, kind, direction, body, ghl_message_id, created_at")
+    .eq("location_id", loc).eq("direction", "outbound").in("contact_id", [...new Set(out.map((r) => r.contact_id))]).gte("created_at", from).lte("created_at", to);
+  const held = (data ?? []) as EchoRow[];
+  return rows.filter((r) => !isEcho(r, held));
+}

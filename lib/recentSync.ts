@@ -1,5 +1,5 @@
 import { ghl, V_CONVERSATIONS } from "./ghl";
-import { mapMessage } from "./messages";
+import { dropEchoes, mapMessage } from "./messages";
 import { supabaseAdmin } from "./supabase/server";
 
 /**
@@ -52,8 +52,9 @@ export async function syncRecentMessages(locationId: string, threads = 100, perT
     }
   }
   let added = 0;
-  if (rows.length) {
-    const { data } = await db.from("crm_activities").upsert(rows, { onConflict: "location_id,ghl_message_id", ignoreDuplicates: true }).select("id");
+  const fresh = await dropEchoes(db, locationId, rows);
+  if (fresh.length) {
+    const { data } = await db.from("crm_activities").upsert(fresh, { onConflict: "location_id,ghl_message_id", ignoreDuplicates: true }).select("id");
     added = data?.length ?? 0;
   }
   // Repair emails that were saved earlier as inbound but are ours.
