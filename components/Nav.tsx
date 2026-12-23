@@ -4,16 +4,16 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { IconArrow, IconBoard, IconChart, IconChat, IconCheck, IconGear, IconHome, IconList, IconPen, IconSpark, IconUsers } from "./Icons";
 
-// Five things you do every day. Everything else lives under More.
+// Four things you do every day. Everything else lives under More.
 const main = [
   { href: "/", label: "Today", icon: <IconHome /> },
   { href: "/inbox", label: "Inbox", icon: <IconChat /> },
   { href: "/contacts", label: "Contacts", icon: <IconUsers /> },
-  { href: "/lists", label: "Lists", icon: <IconList /> },
   { href: "/pipeline", label: "Pipeline", icon: <IconBoard /> },
-  { href: "/tasks", label: "Tasks", icon: <IconCheck /> },
 ];
 const more = [
+  { href: "/lists", label: "Lists", icon: <IconList /> },
+  { href: "/tasks", label: "Tasks", icon: <IconCheck /> },
   { href: "/sequences", label: "Sequences", icon: <IconArrow /> },
   { href: "/studio", label: "Studio", icon: <IconPen /> },
   { href: "/assistant", label: "Assistant", icon: <IconSpark /> },

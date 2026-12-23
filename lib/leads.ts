@@ -1,4 +1,5 @@
 "use server";
+import { fetchAll } from "@/lib/fetchAll";
 import { revalidatePath } from "next/cache";
 import { getContext } from "./context";
 import { ghl } from "./ghl";
@@ -45,8 +46,8 @@ export async function importLeads(_: ImportState, form: FormData): Promise<Impor
   }
   // Phone-only leads, and leads whose phone is already on a contact with a different email: compare normalized numbers.
   if (parsed.leads.some((l) => phoneKey(l.phone))) {
-    const { data } = await sb.from("crm_contacts").select("id, email, phone, tags, ghl_contact_id").eq("location_id", loc).not("phone", "is", null).limit(10000);
-    for (const c of data ?? []) { const k = phoneKey(c.phone); if (k && !byPhone.has(k)) byPhone.set(k, { id: c.id, tags: c.tags ?? [], ghl_contact_id: c.ghl_contact_id }); }
+    const data = await fetchAll<any>(() => sb.from("crm_contacts").select("id, email, phone, tags, ghl_contact_id").eq("location_id", loc).not("phone", "is", null).order("id"));
+    for (const c of data) { const k = phoneKey(c.phone); if (k && !byPhone.has(k)) byPhone.set(k, { id: c.id, tags: c.tags ?? [], ghl_contact_id: c.ghl_contact_id }); }
   }
 
   let created = 0, tagged = 0, failed = 0;

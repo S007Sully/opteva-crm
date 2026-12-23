@@ -1,3 +1,4 @@
+import { fetchAll } from "@/lib/fetchAll";
 import Link from "next/link";
 import { SavedViews } from "@/components/SavedViews";
 import { ago, fullName, getContext } from "@/lib/context";
@@ -11,7 +12,7 @@ export default async function Contacts({ searchParams }: { searchParams: Promise
   const sp = await searchParams;
   const ctx = await getContext();
   const sb = await supabaseServer();
-  let q = sb.from("crm_contacts").select("id, first_name, last_name, email, phone, company, source, tags, status, last_activity_at, owner_id")
+  let q = sb.from("crm_contacts").select("id, first_name, last_name, email, phone, company, source, tags, status, last_activity_at, owner_id", { count: "exact" })
     .eq("location_id", ctx.current!.id).order("last_activity_at", { ascending: false, nullsFirst: false }).limit(200);
   if (sp.status) q = q.eq("status", sp.status);
   const own = parseOwner(sp.own);
@@ -22,17 +23,17 @@ export default async function Contacts({ searchParams }: { searchParams: Promise
     const s = cleanTerm(sp.q);
     if (s) q = q.or(`first_name.ilike.%${s}%,last_name.ilike.%${s}%,email.ilike.%${s}%,company.ilike.%${s}%,phone.ilike.%${s}%`);
   }
-  const { data } = await q;
+  const { data, count } = await q;
   const rows = data ?? [];
   // Tags actually in use here, for the tag filter.
-  const { data: tagRows } = await sb.from("crm_contacts").select("tags").eq("location_id", ctx.current!.id).limit(2000);
+  const tagRows = await fetchAll(() => sb.from("crm_contacts").select("tags").eq("location_id", ctx.current!.id).order("id"));
   const allTags = [...new Set((tagRows ?? []).flatMap((r) => (r.tags ?? []) as string[]))].sort((a, b) => a.localeCompare(b));
   const filtered = !!(sp.q || sp.status || sp.tag || own !== "all");
 
   return (
     <>
       <div className="head">
-        <div><h1>Contacts</h1><p>{rows.length} {rows.length === 1 ? "person" : "people"}{sp.q ? ` matching “${sp.q}”` : ""}</p></div>
+        <div><h1>Contacts</h1><p>{(count ?? rows.length) > rows.length ? `Showing the ${rows.length} most recent of ${(count ?? 0).toLocaleString("en-US")} people` : `${rows.length} ${rows.length === 1 ? "person" : "people"}`}{sp.q ? ` matching “${sp.q}”` : ""}</p></div>
         <div className="row">
         {ctx.canWrite && <a href="/api/contacts/export" className="btn btn-ghost" download>Export CSV</a>}
         {ctx.canWrite && <Link href={sp.new ? "/contacts" : "/contacts?new=1"} className="btn btn-primary">{sp.new ? "Close" : "Add contact"}</Link>}
